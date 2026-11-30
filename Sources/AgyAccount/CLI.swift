@@ -303,9 +303,13 @@ func parse(_ arguments: [String]) throws -> AccountCommandKind {
     case "refresh":
         switch Array(arguments.dropFirst()) {
         case ["quota"]:
-            return .refreshQuota
+            return .refreshQuota(onlyIfStale: false)
+        case ["quota", "--if-stale"]:
+            return .refreshQuota(onlyIfStale: true)
         case ["quota", "--detach"]:
-            return .refreshQuotaDetached
+            return .refreshQuotaDetached(onlyIfStale: false)
+        case ["quota", "--detach", "--if-stale"]:
+            return .refreshQuotaDetached(onlyIfStale: true)
         default:
             throw UsageFailure(.refreshNeedsQuota)
         }

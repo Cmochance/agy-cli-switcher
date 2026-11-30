@@ -33,10 +33,10 @@ Commands
 help, -h, and --help show this text.
 With no language chosen, agy-cs follows the system language. Codes: zh-Hans 简体中文, zh-Hant 繁體中文, en English, ja 日本語.
 On the first run, when no account is recorded yet, agy-cs reads the keychain once and saves the current login under the characters before @.
-After that, current, list, rm, rename, move, language, and help read only the non-secret records in ~/.agy-cs/.
-save, switch, next, and that first-run initialization read the keychain. Secret copies stay in ~/.gemini/antigravity-cli/accounts/.
+After that, move, language, and help read only the non-secret records in ~/.agy-cs/ and do not read the keychain.
+current, list, rm, and rename read the keychain once, only to see which email is signed in; save, switch, and next read it, and switch and next also write it. Secret copies stay in ~/.gemini/antigravity-cli/accounts/.
 After a switch, next, or a new account, a separate background process asks Google for each account's plan and quota and records them in ~/.agy-cs/usage/. The switch does not wait for it and is not affected by it. The menu bar panel does the same when it opens and the records are more than a minute old.
-list only shows those records and makes no request. A quota whose reset time has passed is shown as 100%. For the current account, a newer quota that agy recorded on this Mac is shown instead. refresh quota asks right away and does not read the keychain.
+list only shows those records and makes no request. A quota whose reset time has passed is shown as 100%. For the current account, a newer quota that agy recorded on this Mac is shown instead. refresh quota asks right away: the requests use only the saved copies, and it reads the keychain once before (a login that has not been saved yet is saved first and looked up too) and once to list the result.
 Only switch without a name, and switch add, start agy in this terminal. Adding an account keeps the current login first, then opens agy. If you quit before a new email is stored, the previous login is restored.
 Prefix commands with colab to switch google-colab-cli accounts (for example, agy-cs colab ls, agy-cs colab switch <name>, agy-cs colab refresh quota). Secret copies stay in ~/.config/colab-cli/accounts/, and non-secret records and quota cache stay in ~/.agy-cs/colab/. colab switch add opens a browser to sign in and finishes by itself, without a terminal.
 

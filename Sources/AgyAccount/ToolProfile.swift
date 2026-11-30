@@ -71,6 +71,12 @@ struct ToolLocations {
     }
 }
 
+struct UsageStatus {
+    var round: Int
+    var finishedAt: Date?
+    var failed: [String]
+}
+
 struct ToolProfile {
     var home: URL
     var now: () -> String
@@ -218,28 +224,22 @@ struct ToolProfile {
     }
 
     // 同一时间只让一个进程查询并写额度记录。进程结束时锁自动释放。
-    // 锁被占着时最多等 wait 秒，等不到返回 nil。waited 表示等过别的进程。
-    func lockUsage(wait: TimeInterval) -> (descriptor: Int32, waited: Bool)? {
-        try? ensureRoot()
-        let descriptor = open(locations.usageLockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        let deadline = DispatchTime.now() + wait
-        var waited = false
-        while descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK || errno == EINTR {
-            guard DispatchTime.now() < deadline else {
-                close(descriptor)
-                return nil
-            }
-            waited = true
-            usleep(100_000)
-        }
-        return (descriptor, waited)
+    // 锁被占着时最多等 wait 秒，等不到返回 nil。锁文件打不开、加锁出错也返回 nil：不在没锁的情况下查。
+    // 等锁期间别的进程有没有查完，看 usage-status.json 的轮次，不看等没等过。
+    func lockUsage(wait: TimeInterval) -> Int32? {
+        lock(locations.usageLockFile, wait: wait, pause: 100_000)
     }
 
     // 同一时间只让一个进程改账号（保存、切换、删除、改名、排序、新增）。进程结束时锁自动放开。
     // 带 O_CLOEXEC，不传给之后启动的 agy 和查额度的进程。锁被占着时最多等 wait 秒，等不到返回 nil。
     func lockState(wait: TimeInterval) -> Int32? {
+        lock(locations.stateLockFile, wait: wait, pause: 50_000)
+    }
+
+    // 只有 flock 成功才返回描述符。被别人占着（EWOULDBLOCK）或被信号打断（EINTR）时在时限内重试；别的错误和超时都关掉返回 nil。
+    private func lock(_ url: URL, wait: TimeInterval, pause: useconds_t) -> Int32? {
         try? ensureRoot()
-        let descriptor = open(locations.stateLockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             return nil
         }
@@ -249,7 +249,7 @@ struct ToolProfile {
                 close(descriptor)
                 return nil
             }
-            usleep(50_000)
+            usleep(pause)
         }
         return descriptor
     }
@@ -368,23 +368,22 @@ struct ToolProfile {
         return descriptor
     }
 
+    // 只在拿着 usage.lock 时写。round 每写一次加一，面板和后来的查询靠它分辨“有没有一轮新的查完了”，不比较时间。
     func writeUsageStatus(failed: [String]) throws {
-        let object: [String: Any] = ["finished_at": now(), "failed": failed]
+        let object: [String: Any] = ["finished_at": now(), "failed": failed, "round": usageStatus().round + 1]
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try AtomicFile.write(locations.usageStatusFile, String(decoding: data, as: UTF8.self) + "\n")
     }
 
-    func failedUsage() -> [String] {
-        usageStatus()?["failed"] as? [String] ?? []
-    }
-
-    // 上一次额度查询（不论查没查到）是什么时候结束的。没查过时是 nil。
-    func usageFinishedAt() -> Date? {
-        (usageStatus()?["finished_at"] as? String).flatMap(parseTimestamp)
-    }
-
-    private func usageStatus() -> [String: Any]? {
-        (try? Data(contentsOf: locations.usageStatusFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+    // 上一次额度查询的结果：第几轮、什么时候结束、哪些账号没查到。没查过时 round 是 0。
+    func usageStatus() -> UsageStatus {
+        let object = (try? Data(contentsOf: locations.usageStatusFile))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return UsageStatus(
+            round: object?["round"] as? Int ?? 0,
+            finishedAt: (object?["finished_at"] as? String).flatMap(parseTimestamp),
+            failed: object?["failed"] as? [String] ?? []
+        )
     }
 
     func moveUsage(from source: String, to target: String) {

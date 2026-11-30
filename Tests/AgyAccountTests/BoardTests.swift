@@ -602,12 +602,12 @@ final class BoardTests: XCTestCase {
         defer { fixture.cleanup() }
         let board = fixture.board
         fixture.keychain.missing = true
-        XCTAssertNil(board.load().quotaAge)
+        XCTAssertFalse(board.load().quotaDue)
         fixture.keychain.missing = false
         XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
         fixture.keychain.blob = bob
         XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
-        XCTAssertGreaterThanOrEqual(board.load().quotaAge ?? 0, quotaFreshness)
+        XCTAssertTrue(board.load().quotaDue)
 
         fixture.usage.snapshots = [
             "alice": UsageSnapshot(planID: "g1-pro-tier", planName: "", buckets: [
@@ -618,10 +618,10 @@ final class BoardTests: XCTestCase {
                 UsageBucket(id: "gemini-weekly", remaining: 0.5, resetTime: "2026-01-06T00:00:00Z"),
             ]),
         ]
-        XCTAssertNil(board.load().quotaLookupAge)
+        XCTAssertEqual(board.load().quotaRound, 0)
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
-        XCTAssertEqual(board.load().quotaAge, 0)
-        XCTAssertEqual(board.load().quotaLookupAge, 0)
+        XCTAssertFalse(board.load().quotaDue)
+        XCTAssertEqual(board.load().quotaRound, 1)
         let recorded = board.load().rows.map(\.usage)
 
         let file = try XCTUnwrap(fixture.locations.liveQuotaFile)
@@ -646,11 +646,31 @@ final class BoardTests: XCTestCase {
             weekly: "25% \(localTime("2026-01-05T00:00:00Z"))"
         ))
         XCTAssertEqual(state.rows[1].usage, recorded[1])
-        XCTAssertEqual(state.quotaAge, 0)
+        XCTAssertFalse(state.quotaDue)
         let listed = fixture.run(["list"])
         XCTAssertEqual(cells(listed.output[0]), ["* alice", "alice@example.com"] + (state.rows[0].usage?.cells ?? []).flatMap(cells))
-        let profile = ToolProfile(home: fixture.home, now: { "" }, preferredLanguages: ["zh-Hans"])
+        let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: ["zh-Hans"])
         XCTAssertEqual(profile.readUsage("alice", email: "alice@example.com"), fixture.usage.snapshots?["alice"])
+        let mixed = state.rows[0].usage
+
+        // 钥匙串读不出来：仍按上次记下的 alice 打勾并提示，但那不一定是现在的登录，额度照记录。
+        fixture.keychain.denied = true
+        let unreadable = board.load()
+        XCTAssertEqual(unreadable.rows.map(\.isCurrent), [true, false])
+        XCTAssertEqual(unreadable.rows.map(\.usage), recorded)
+        XCTAssertFalse(unreadable.notices.isEmpty)
+        fixture.keychain.denied = false
+        XCTAssertEqual(board.load().rows[0].usage, mixed)
+
+        // 同一个邮箱存了两个名字：两行都打勾、都显示 agy 记下的额度；两份额度记录一个字节都不变。
+        XCTAssertEqual(fixture.run(["save", "alice-work"]).code, 0)
+        try profile.writeUsage("alice-work", try XCTUnwrap(fixture.usage.snapshots?["alice"]), email: "alice@example.com")
+        let files = try ["alice", "alice-work"].map { try Data(contentsOf: fixture.tool.usageURL($0)) }
+        let twice = board.load()
+        XCTAssertEqual(twice.rows.filter(\.isCurrent).map(\.name), ["alice", "alice-work"])
+        XCTAssertEqual(twice.rows.filter(\.isCurrent).map(\.usage), [mixed, mixed])
+        XCTAssertEqual(try ["alice", "alice-work"].map { try Data(contentsOf: fixture.tool.usageURL($0)) }, files)
+        XCTAssertEqual(fixture.run(["rm", "alice-work"]).code, 0)
 
         // 比记录旧，或者文件坏了：照记录。
         try agyWrites("2025-12-31T23:59:00Z")
@@ -691,6 +711,7 @@ final class BoardTests: XCTestCase {
         model.panelOpened()
         await wait { fixture.refresher.started > started }
         XCTAssertEqual(fixture.refresher.started, started + 1)
+        XCTAssertEqual(fixture.refresher.startedIfStale, 1)
         XCTAssertTrue(model.refreshingQuota)
         XCTAssertNil(model.busy)
         XCTAssertTrue(fixture.usage.calls.isEmpty)
@@ -706,7 +727,7 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 1)
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
-        XCTAssertGreaterThanOrEqual(model.state.quotaAge ?? 0, quotaFreshness)
+        XCTAssertFalse(model.state.quotaDue)
         XCTAssertTrue(model.lines.contains { $0.contains("alice") }, "\(model.lines)")
 
         // 查到了，记录是新的：再开一个面板也不查。
@@ -789,6 +810,66 @@ final class BoardTests: XCTestCase {
         XCTAssertFalse(model.refreshingQuota)
         XCTAssertEqual(model.tab, .session)
         model.panelClosed()
+    }
+
+    // 打开或换账号类型之后，读记录的回调回来前面板已经关上：不启动查询，也不占限流。
+    // 启动前刚查完一轮也不会让转圈提前停：只有轮次变了才算查完。
+    @MainActor
+    func testPanelClosedBeforeTheReadReturnsStartsNothing() async throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        let colabRefresher = ScriptedRefresher()
+        fixture.colab = ProviderServices(
+            keychain: MemoryKeychain(makeColabBlob(refresh: "colab-r1")),
+            codec: ColabLoginCodec(emailResolver: StaticColabEmailResolver(["colab-r1": "researcher@example.com"])),
+            launcher: ScriptedLauncher(),
+            usage: ScriptedUsage(),
+            refresher: colabRefresher
+        )
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["colab", "save", "researcher"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
+        XCTAssertTrue(fixture.board.load().quotaDue)
+        let started = fixture.refresher.started
+        func wait(until done: () -> Bool) async {
+            for _ in 0 ..< 300 where !done() {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        let model = PanelModel(
+            board: fixture.board,
+            executable: "/somewhere/agy-cs",
+            rereadEvery: 0.05,
+            quotaRefreshWait: 30,
+            shown: { true },
+            open: { _ in true }
+        )
+
+        model.panelOpened()
+        model.panelClosed()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(fixture.refresher.started, started)
+        XCTAssertFalse(model.refreshingQuota)
+
+        model.panelOpened()
+        await wait { fixture.refresher.started > started }
+        XCTAssertEqual(fixture.refresher.started, started + 1)
+        XCTAssertTrue(model.refreshingQuota)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(model.refreshingQuota)
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        await wait { !model.refreshingQuota }
+        XCTAssertFalse(model.refreshingQuota)
+
+        model.toggleProvider()
+        model.panelClosed()
+        await wait { model.busy == nil }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(model.provider, .colab)
+        XCTAssertEqual(colabRefresher.started, 0)
+        XCTAssertEqual(fixture.refresher.started, started + 1)
     }
 
     // 当前账号看钥匙串，不看 active：别的进程把钥匙串换成另一个已保存的登录，list、current 和面板都跟着变，active 被改正。
@@ -889,8 +970,8 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(fresh.usage.calls, [["alice", "bob"]])
         XCTAssertEqual(fresh.refresher.started, 0)
         let usageLock = try XCTUnwrap(fresh.board.services.profile.lockUsage(wait: 0))
-        XCTAssertNotEqual(fcntl(usageLock.descriptor, F_GETFD) & FD_CLOEXEC, 0)
-        close(usageLock.descriptor)
+        XCTAssertNotEqual(fcntl(usageLock, F_GETFD) & FD_CLOEXEC, 0)
+        close(usageLock)
 
         // 邮箱前缀已经是最长的名字、又被别人占着时，把前面截短再加后缀。
         let long = String(repeating: "a", count: 64)

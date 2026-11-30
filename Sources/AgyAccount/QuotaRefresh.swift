@@ -1,21 +1,44 @@
 import Darwin
 import Foundation
 
+// onlyIfStale：拿到 usage.lock 之后再看一次，额度记录还新就不查（refresh quota --if-stale）。只给面板自动启动的那一次用。
 protocol QuotaRefreshStarting {
-    func startDetached()
-    func spawnWorker()
+    func startDetached(onlyIfStale: Bool)
+    func spawnWorker(onlyIfStale: Bool)
+}
+
+extension QuotaRefreshStarting {
+    func startDetached() {
+        startDetached(onlyIfStale: false)
+    }
 }
 
 // 额度记录查过不到这么久就算新的。面板自动启动查询也至少隔这么久，上一次没查到也一样，免得断网时每次打开都发请求。
 public let quotaFreshness: TimeInterval = 60
 
-// 面板打开时要不要在后台查一次额度。age 是最旧那条记录查了多久，有账号还没有记录时按很久以前算，没有账号时是 nil；
-// sinceLastStart 是面板上一次自动启动查询过了多久，没启动过是 nil。
-public func shouldRefreshQuota(age: TimeInterval?, sinceLastStart: TimeInterval?) -> Bool {
-    guard let age, age >= quotaFreshness else {
-        return false
+// 一个账号对得上现在邮箱的额度记录是什么时候查的。还没有这样的记录时是 nil。
+struct QuotaRecord: Equatable {
+    var name: String
+    var fetchedAt: Date?
+}
+
+// 现在要不要再查一次额度。面板打开时和 refresh quota --if-stale 拿到锁之后都按这一条判断。
+// 60 秒内刚查完过一轮：那一轮见过的账号都算查过了，查到的记录是新的，没查到的在它的 failed 里；只有还没有记录、
+// 也不在 failed 里的名字（这之后才存的）要查。没有这样一轮时，有账号还没有记录、或者记录查过 60 秒以上就要查。没有账号时不查。
+func quotaLookupDue(_ records: [QuotaRecord], status: UsageStatus, at now: Date) -> Bool {
+    let recent = status.finishedAt.map { now.timeIntervalSince($0) < quotaFreshness } ?? false
+    return records.contains { record in
+        guard let fetched = record.fetchedAt else {
+            return !(recent && status.failed.contains(record.name))
+        }
+        return !recent && now.timeIntervalSince(fetched) >= quotaFreshness
     }
-    return sinceLastStart.map { $0 >= quotaFreshness } ?? true
+}
+
+// 面板打开时要不要在后台查一次额度。due 是 quotaLookupDue 的结果；sinceLastStart 是面板上一次自动启动查询过了多久，
+// 没启动过是 nil。面板自己再限一次流：同一种账号 60 秒内最多自动启动一次。
+public func shouldRefreshQuota(due: Bool, sinceLastStart: TimeInterval?) -> Bool {
+    due && (sinceLastStart.map { $0 >= quotaFreshness } ?? true)
 }
 
 // 切换完成后另起一个进程去查额度。切换不等查询结束，也不受它的结果影响。
@@ -26,12 +49,16 @@ struct SelfSpawner: QuotaRefreshStarting {
     var executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
     var prefix: [String] = []
 
-    func startDetached() {
-        spawnDetachedHandoff(executable: executable, arguments: prefix + ["refresh", "quota", "--detach"])
+    func startDetached(onlyIfStale: Bool) {
+        spawnDetachedHandoff(executable: executable, arguments: prefix + ["refresh", "quota", "--detach"] + staleFlag(onlyIfStale))
     }
 
-    func spawnWorker() {
-        _ = spawnDetachedProcess(executable: executable, arguments: prefix + ["refresh", "quota"], ownSession: true)
+    func spawnWorker(onlyIfStale: Bool) {
+        _ = spawnDetachedProcess(executable: executable, arguments: prefix + ["refresh", "quota"] + staleFlag(onlyIfStale), ownSession: true)
+    }
+
+    private func staleFlag(_ onlyIfStale: Bool) -> [String] {
+        onlyIfStale ? ["--if-stale"] : []
     }
 }
 

@@ -3,6 +3,45 @@ import XCTest
 @testable import AgyAccount
 
 final class AgyAccountTests: XCTestCase {
+    // usage.lock 拿不到时不查：路径被一个目录占着，open 就失败。不联网，也不写记录和 usage-status.json。
+    func testQuotaLookupNeverRunsWithoutTheUsageLock() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        try FileManager.default.createDirectory(at: fixture.tool.usageLockFile, withIntermediateDirectories: true)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertTrue(fixture.usage.calls.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageStatusFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageURL("alice").path))
+    }
+
+    // 面板自动启动的那一次带 --if-stale：拿到锁之后按同一条规则再看，刚查过就不查，也不改 usage-status.json。手动的照样查。
+    func testIfStaleLookupSkipsWhenARoundJustFinished() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--detach", "--if-stale"]).code, 0)
+        XCTAssertEqual(fixture.refresher.workers, 1)
+        XCTAssertEqual(fixture.refresher.workersIfStale, 1)
+        for wrong in [["refresh", "quota", "--if-stale", "--detach"], ["refresh", "quota", "--if-stale", "--if-stale"]] {
+            XCTAssertEqual(fixture.run(wrong).code, 2)
+        }
+        let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: ["zh-Hans"])
+
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls, [["alice"]])
+        XCTAssertEqual(profile.usageStatus().round, 1)
+        let status = try Data(contentsOf: fixture.tool.usageStatusFile)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.count, 1)
+        XCTAssertEqual(try Data(contentsOf: fixture.tool.usageStatusFile), status)
+
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.count, 2)
+        XCTAssertEqual(profile.usageStatus().round, 2)
+    }
+
     func testDecodeAndNameRules() throws {
         let blob = makeBlob(email: "a@b.c", refresh: "r1", expiry: "2026-01-01T00:00:00Z")
         let meta = try decodeLogin(blob, source: .keychain)
@@ -637,18 +676,20 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertEqual(fixture.usage.calls.count, 1)
         XCTAssertEqual(try String(contentsOf: fixture.tool.usageStatusFile, encoding: .utf8), status)
 
-        // 另一个进程查完了 bob。它开始之后才存进来的 alice 要补查，bob 不再查一遍。
+        // 等锁期间另一个进程查完了 bob（轮次变了）。它开始之后才存进来的 alice 要补查，bob 不再查一遍。
         fixture.usage.budget = 5
         let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: [])
-        try profile.writeUsageStatus(failed: [])
         try fixture.writeLegacyRecord(name: "alice", blob: alice)
-        func releaseSoon(_ descriptor: Int32) {
+        func releaseSoon(_ descriptor: Int32, publishing: Bool) {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                if publishing {
+                    try? profile.writeUsageStatus(failed: [])
+                }
                 flock(descriptor, LOCK_UN)
                 close(descriptor)
             }
         }
-        releaseSoon(held)
+        releaseSoon(held, publishing: true)
         let started = Date()
         let waited = fixture.run(["refresh", "quota"])
         XCTAssertEqual(waited.code, 0)
@@ -659,11 +700,13 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.2)
         XCTAssertLessThan(try XCTUnwrap(fixture.usage.allowed.last), 4.9)
 
+        // 持锁的进程没写完就没了（轮次没变）：不拿上一次的结果顶替，照常全部查一遍。
         let again = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
         XCTAssertEqual(flock(again, LOCK_EX), 0)
-        releaseSoon(again)
+        releaseSoon(again, publishing: false)
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
-        XCTAssertEqual(fixture.usage.calls.count, 2)
+        XCTAssertEqual(fixture.usage.calls.count, 3)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob"])
 
         // 结果写不下来时不能报成功，也不能拿上一次的结果顶替。
         try FileManager.default.removeItem(at: fixture.tool.usageStatusFile)
@@ -1000,17 +1043,50 @@ private final class ScriptedSecurityTool: SecurityToolRunning {
     }
 }
 
+// 面板测试里，面板的后台队列和测试线程会同时读写它（模拟另一个进程），所以这几项都加锁。
 final class MemoryKeychain: KeychainStoring {
-    var blob: String
-    var writes: [String] = []
-    var reads = 0
+    private let guarded = NSLock()
+    private var storedBlob: String
+    private var storedWrites: [String] = []
+    private var storedReads = 0
+    private var storedMissing = false
+    private var storedDenied = false
 
     init(_ blob: String) {
-        self.blob = blob
+        storedBlob = blob
     }
 
-    var missing = false
-    var denied = false
+    private func locked<T>(_ body: () -> T) -> T {
+        guarded.lock()
+        defer { guarded.unlock() }
+        return body()
+    }
+
+    var blob: String {
+        get { locked { storedBlob } }
+        set { locked { storedBlob = newValue } }
+    }
+
+    var writes: [String] {
+        get { locked { storedWrites } }
+        set { locked { storedWrites = newValue } }
+    }
+
+    var reads: Int {
+        get { locked { storedReads } }
+        set { locked { storedReads = newValue } }
+    }
+
+    var missing: Bool {
+        get { locked { storedMissing } }
+        set { locked { storedMissing = newValue } }
+    }
+
+    var denied: Bool {
+        get { locked { storedDenied } }
+        set { locked { storedDenied = newValue } }
+    }
+
     var writeLimit: Int?
     var onWrite: ((String) -> Void)?
     var onBeforeRestore: (() -> Void)?
@@ -1024,14 +1100,14 @@ final class MemoryKeychain: KeychainStoring {
     }
 
     func readBlob() throws -> String {
-        reads += 1
-        if denied {
-            throw AccountFailure(.keychainDenied)
+        let (value, failure): (String, TextKey?) = locked {
+            storedReads += 1
+            return (storedBlob, storedDenied ? .keychainDenied : storedMissing ? .keychainMissing : nil)
         }
-        if missing {
-            throw AccountFailure(.keychainMissing)
+        if let failure {
+            throw AccountFailure(failure)
         }
-        return blob
+        return value
     }
 
     func writeBlob(_ blob: String) throws {
@@ -1040,10 +1116,12 @@ final class MemoryKeychain: KeychainStoring {
         if failOnAttempt == writeAttempts {
             throw AccountFailure(.writeMismatch)
         }
-        writes.append(blob)
-        self.blob = blob
-        missing = false
-        denied = false
+        locked {
+            storedWrites.append(blob)
+            storedBlob = blob
+            storedMissing = false
+            storedDenied = false
+        }
         onWrite?(blob)
     }
 
@@ -1165,16 +1243,35 @@ final class ScriptedUsage: UsageFetching {
     }
 }
 
+// 面板在后台队列里调它，测试在主线程读计数，所以加锁。
 final class ScriptedRefresher: QuotaRefreshStarting {
-    var started = 0
-    var workers = 0
+    private let guarded = NSLock()
+    private var counts = (started: 0, workers: 0, startedIfStale: 0, workersIfStale: 0)
 
-    func startDetached() {
-        started += 1
+    private func locked<T>(_ body: () -> T) -> T {
+        guarded.lock()
+        defer { guarded.unlock() }
+        return body()
     }
 
-    func spawnWorker() {
-        workers += 1
+    var started: Int { locked { counts.started } }
+    var workers: Int { locked { counts.workers } }
+    // 其中带 --if-stale 的次数。
+    var startedIfStale: Int { locked { counts.startedIfStale } }
+    var workersIfStale: Int { locked { counts.workersIfStale } }
+
+    func startDetached(onlyIfStale: Bool) {
+        locked {
+            counts.started += 1
+            counts.startedIfStale += onlyIfStale ? 1 : 0
+        }
+    }
+
+    func spawnWorker(onlyIfStale: Bool) {
+        locked {
+            counts.workers += 1
+            counts.workersIfStale += onlyIfStale ? 1 : 0
+        }
     }
 }
 

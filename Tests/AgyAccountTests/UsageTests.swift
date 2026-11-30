@@ -239,16 +239,57 @@ final class UsageTests: XCTestCase {
         // 记录里没有的项不加上去：免费账号通常只有周额度。
         let free = UsageSnapshot(planID: "free-tier", planName: "", buckets: [record.buckets[0]])
         XCTAssertEqual(applyLiveQuota(live, to: free, fetchedAt: fetched)?.buckets, [expected.buckets[0]])
+
+        // 坏的一项跳过：5h 写成 true/false、超出 0…1、没用满却没有读得出来的重置时间，照记录显示 5h。
+        func liveWith(fiveHour: String, weekly: String = #"{"remaining_fraction":0.1463807,"reset_time":"2026-12-03T15:15:42Z"}"#) -> LiveQuota? {
+            parseLiveQuota(Data(#"{"updated_at":"2026-11-30T12:05:25Z","quota":{"gemini-5h":\#(fiveHour),"gemini-weekly":\#(weekly)}}"#.utf8))
+        }
+        for broken in [
+            #"{"remaining_fraction":false,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":true,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":1.5,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":0.5}"#,
+            #"{"remaining_fraction":0.5,"reset_time":"soon"}"#,
+        ] {
+            let parsed = try XCTUnwrap(liveWith(fiveHour: broken), broken)
+            XCTAssertEqual(parsed.buckets.map(\.id), ["gemini-weekly"], broken)
+            XCTAssertEqual(applyLiveQuota(parsed, to: record, fetchedAt: fetched)?.buckets, [expected.buckets[0], record.buckets[1]], broken)
+        }
+        // 满额时重置时间可以是 1970 年的占位值，照样能读。
+        let placeholder = try XCTUnwrap(liveWith(fiveHour: #"{"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}"#))
+        XCTAssertEqual(placeholder.buckets.first?.remaining, 1)
+        // 周额度坏了：整个快照不用。
+        let badWeekly = try XCTUnwrap(liveWith(fiveHour: #"{"remaining_fraction":0.5,"reset_time":"2026-11-30T16:39:50Z"}"#, weekly: #"{"remaining_fraction":false,"reset_time":"2026-12-03T15:15:42Z"}"#))
+        XCTAssertNil(applyLiveQuota(badWeekly, to: record, fetchedAt: fetched))
     }
 
-    func testPanelLooksUpQuotaOnlyWhenTheRecordsAreOld() {
-        XCTAssertFalse(shouldRefreshQuota(age: nil, sinceLastStart: nil))
-        XCTAssertFalse(shouldRefreshQuota(age: 59, sinceLastStart: nil))
-        XCTAssertFalse(shouldRefreshQuota(age: -5, sinceLastStart: nil))
-        XCTAssertTrue(shouldRefreshQuota(age: quotaFreshness, sinceLastStart: nil))
-        XCTAssertTrue(shouldRefreshQuota(age: Date().timeIntervalSince(.distantPast), sinceLastStart: nil))
-        XCTAssertFalse(shouldRefreshQuota(age: 600, sinceLastStart: 59))
-        XCTAssertTrue(shouldRefreshQuota(age: 600, sinceLastStart: quotaFreshness))
+    // 面板打开时和 refresh quota --if-stale 拿到锁之后用的同一条规则。
+    func testQuotaLookupIsDueOnlyForOldRecordsOrAccountsNoRoundHasSeen() throws {
+        let now = try XCTUnwrap(parseTimestamp("2026-01-01T00:10:00Z"))
+        func at(_ seconds: TimeInterval) -> Date {
+            now.addingTimeInterval(-seconds)
+        }
+        func due(_ records: [QuotaRecord], finished: TimeInterval? = nil, failed: [String] = []) -> Bool {
+            quotaLookupDue(records, status: UsageStatus(round: 3, finishedAt: finished.map(at), failed: failed), at: now)
+        }
+        XCTAssertFalse(due([]))
+        XCTAssertFalse(due([QuotaRecord(name: "a", fetchedAt: at(59))]))
+        XCTAssertFalse(due([QuotaRecord(name: "a", fetchedAt: at(-5))]))
+        XCTAssertTrue(due([QuotaRecord(name: "a", fetchedAt: at(60))]))
+        XCTAssertTrue(due([QuotaRecord(name: "a", fetchedAt: at(1)), QuotaRecord(name: "b", fetchedAt: nil)]))
+        // 一轮刚查完：它没查到的账号（记录旧、或者没有记录但在 failed 里）算查过了，不再查。
+        XCTAssertFalse(due([QuotaRecord(name: "a", fetchedAt: at(600))], finished: 5))
+        XCTAssertFalse(due([QuotaRecord(name: "a", fetchedAt: nil)], finished: 5, failed: ["a"]))
+        // 那一轮之后才存的名字要查。
+        XCTAssertTrue(due([QuotaRecord(name: "a", fetchedAt: at(1)), QuotaRecord(name: "new", fetchedAt: nil)], finished: 5, failed: ["a"]))
+        // 那一轮已经是 60 秒以前：照记录新旧判断。
+        XCTAssertTrue(due([QuotaRecord(name: "a", fetchedAt: at(600))], finished: 60))
+        XCTAssertTrue(due([QuotaRecord(name: "a", fetchedAt: nil)], finished: 600, failed: ["a"]))
+
+        XCTAssertFalse(shouldRefreshQuota(due: false, sinceLastStart: nil))
+        XCTAssertTrue(shouldRefreshQuota(due: true, sinceLastStart: nil))
+        XCTAssertFalse(shouldRefreshQuota(due: true, sinceLastStart: 59))
+        XCTAssertTrue(shouldRefreshQuota(due: true, sinceLastStart: quotaFreshness))
     }
 
     func testClientSecretsAreFoundInsideABinary() {
@@ -448,7 +489,7 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(handed, "refresh quota --detach tty=no leader=no\n")
 
         let started = Date()
-        spawner.spawnWorker()
+        spawner.spawnWorker(onlyIfStale: false)
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
         var seen = handed
         for _ in 0 ..< 60 where !seen.contains("refresh quota tty=no") {
@@ -456,6 +497,16 @@ final class UsageTests: XCTestCase {
             seen = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
         }
         XCTAssertEqual(seen, handed + "refresh quota tty=no leader=yes\n")
+
+        // 面板自动启动的那一次：--if-stale 跟着转手进程一直传到真正查询的进程。
+        try Data().write(to: calls)
+        spawner.startDetached(onlyIfStale: true)
+        spawner.spawnWorker(onlyIfStale: true)
+        for _ in 0 ..< 60 where !seen.contains("refresh quota --if-stale tty=no") {
+            usleep(100_000)
+            seen = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        }
+        XCTAssertEqual(seen, "refresh quota --detach --if-stale tty=no leader=no\nrefresh quota --if-stale tty=no leader=yes\n")
         SelfSpawner(executable: directory.appendingPathComponent("missing").path).startDetached()
     }
 

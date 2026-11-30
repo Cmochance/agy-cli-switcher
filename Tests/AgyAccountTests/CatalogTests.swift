@@ -50,6 +50,18 @@ final class CatalogTests: XCTestCase {
                 XCTAssertTrue(help.contains(token), "\(language.rawValue) help missing \(token)")
             }
         }
+
+        // refresh quota 开始前和列出结果时各读一次钥匙串（测试里实测读两次），help 不能说它不读。
+        let refreshReadsKeychain: [AppLanguage: String] = [
+            .simplifiedChinese: "开始前和列出结果时各读一次钥匙串",
+            .traditionalChinese: "開始前和列出結果時各讀一次鑰匙圈",
+            .english: "reads the keychain once before",
+            .japanese: "結果の表示時にキーチェーンを一度ずつ読みます",
+        ]
+        for (language, phrase) in refreshReadsKeychain {
+            let help = try XCTUnwrap(byLanguage[language]?.values["help"])
+            XCTAssertTrue(help.contains(phrase), "\(language.rawValue) help: refresh quota and the keychain")
+        }
     }
 
     func testKnownSimplifiedLines() {

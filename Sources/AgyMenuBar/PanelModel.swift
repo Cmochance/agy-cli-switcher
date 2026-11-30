@@ -90,8 +90,11 @@ final class PanelModel: ObservableObject {
     private let pasteboard: () -> (changeCount: Int, string: String?)
     private var clipboardTimer: Timer?
     private var clipboardChange = 0
-    // 每种账号上一次自动启动额度查询的时间，用来限流。
-    private var quotaStarts: [AccountProvider: Date] = [:]
+    // 每种账号上一次自动启动额度查询的时间（用来限流），以及启动时已经查完的轮次（轮次变了就是查完了）。
+    private var quotaStarts: [AccountProvider: (at: Date, round: Int)] = [:]
+    // 面板每打开或关上一次加一。读记录的回调回来时已经不是同一次打开，就不再自动启动查询。
+    private var visit = 0
+    private var isOpen = false
     // 查询本身最多 10 秒，加上起进程的时间。过了这么久还没看到它结束，就不再转圈。
     private let quotaRefreshWait: TimeInterval
 
@@ -186,6 +189,7 @@ final class PanelModel: ObservableObject {
         failed = false
         busy = text(.panelWorking)
         let board = board
+        let ticket = visit
         work.async {
             try? board.setSelectedProvider(next)
             let fresh = board.load(provider: next)
@@ -193,7 +197,7 @@ final class PanelModel: ObservableObject {
                 self.busy = nil
                 self.state = fresh
                 self.lastStatsLoadedAt = nil
-                self.followQuota(fresh, starting: true)
+                self.followQuota(fresh, starting: ticket == self.visit)
                 self.onStatusTelemetryChanged?()
             }
         }
@@ -278,6 +282,10 @@ final class PanelModel: ObservableObject {
     // 面板打开期间每两秒重读一次记录：切换之后的额度查询在另一个进程里，查完才写进来。
     // 打开时额度记录过时就在后台查一次，见 followQuota。
     func panelOpened() {
+        if !isOpen {
+            isOpen = true
+            visit += 1
+        }
         reload(checkingQuota: true)
         if provider == .antigravity && tab == .session {
             startCacheCountdown()
@@ -612,6 +620,7 @@ final class PanelModel: ObservableObject {
         }
         let board = board
         let currentProvider = provider
+        let ticket = visit
         work.async {
             let fresh = board.load(provider: currentProvider)
             DispatchQueue.main.async {
@@ -621,23 +630,24 @@ final class PanelModel: ObservableObject {
                 if self.differs(fresh) {
                     self.state = fresh
                 }
-                self.followQuota(fresh, starting: checkingQuota)
+                self.followQuota(fresh, starting: checkingQuota && ticket == self.visit)
             }
         }
     }
 
-    // starting 为真（面板刚打开、刚换了账号类型）并且额度记录过时，就和切换之后一样另起进程查一次，不占着面板。
-    // 60 秒内自动启动过就不再启动，上一次没查到也一样。查询期间转圈，按账号类型分开记：看到有一次查询在启动之后结束了
-    // （usage-status.json 的 finished_at，查没查到都会写），或者过了时限，就停。不看记录变没变新：总是查不到的账号会让它一直转。
+    // starting 为真（这一次打开面板、或者刚换了账号类型，面板还开着）并且额度该查了（BoardState.quotaDue），
+    // 就和切换之后一样另起进程查一次，不占着面板。同一种账号 60 秒内最多自动启动一次，上一次没查到也一样。
+    // 查询期间转圈，按账号类型分开记：usage-status.json 的轮次和启动时不一样了就是查完了（查没查到都会加一），
+    // 或者过了时限就停。不比较时间，也不看记录变没变新：总是查不到的账号会让它一直转。
     private func followQuota(_ fresh: BoardState, starting: Bool) {
         let now = Date()
         let target = fresh.provider
-        let since = quotaStarts[target].map { now.timeIntervalSince($0) }
-        guard starting, busy == nil, !loggingIn, shouldRefreshQuota(age: fresh.quotaAge, sinceLastStart: since) else {
-            settleQuota(target, lookupAge: fresh.quotaLookupAge)
+        let since = quotaStarts[target].map { now.timeIntervalSince($0.at) }
+        guard starting, isOpen, busy == nil, !loggingIn, shouldRefreshQuota(due: fresh.quotaDue, sinceLastStart: since) else {
+            settleQuota(target, round: fresh.quotaRound)
             return
         }
-        quotaStarts[target] = now
+        quotaStarts[target] = (now, fresh.quotaRound)
         quotaLookups.insert(target)
         let board = board
         work.async {
@@ -645,22 +655,19 @@ final class PanelModel: ObservableObject {
         }
         // 时限单独计，不靠重读：会话页的重读不读账号记录，换了账号类型之后也不再重读这一种。
         DispatchQueue.main.asyncAfter(deadline: .now() + quotaRefreshWait) { [weak self] in
-            if self?.quotaStarts[target] == now {
+            if self?.quotaStarts[target]?.at == now {
                 self?.quotaLookups.remove(target)
             }
         }
     }
 
-    private func settleQuota(_ target: AccountProvider, lookupAge: TimeInterval?) {
-        guard quotaLookups.contains(target), let start = quotaStarts[target], let lookupAge,
-              lookupAge < Date().timeIntervalSince(start)
-        else {
-            return
+    private func settleQuota(_ target: AccountProvider, round: Int) {
+        if quotaLookups.contains(target), let start = quotaStarts[target], round != start.round {
+            quotaLookups.remove(target)
         }
-        quotaLookups.remove(target)
     }
 
-    // 会话页每两秒只重读会话，不读账号记录。查询还在转圈时另看一眼 usage-status.json，查完了就停，不用等到时限。
+    // 会话页每两秒只重读会话，不读账号记录。查询还在转圈时另看一眼 usage-status.json 的轮次，查完了就停，不用等到时限。
     private func watchQuotaLookup() {
         guard refreshingQuota else {
             return
@@ -668,9 +675,9 @@ final class PanelModel: ObservableObject {
         let board = board
         let target = provider
         work.async {
-            let age = board.quotaLookupAge(provider: target)
+            let round = board.quotaRound(provider: target)
             DispatchQueue.main.async {
-                self.settleQuota(target, lookupAge: age)
+                self.settleQuota(target, round: round)
             }
         }
     }
@@ -697,6 +704,10 @@ final class PanelModel: ObservableObject {
 
     // 面板关掉之后停止重读，做成了的那句话不留到下次打开；没做成的留着。
     func panelClosed() {
+        if isOpen {
+            isOpen = false
+            visit += 1
+        }
         watcher?.invalidate()
         watcher = nil
         stopCacheCountdown()

@@ -181,13 +181,21 @@ func parseLiveQuota(_ data: Data) -> LiveQuota? {
     else {
         return nil
     }
+    // 一项不对就跳过这一项：剩余比例必须是 0 到 1 之间的数（JSON 的 true/false 也会被读成 NSNumber，不算），
+    // 没用满时还要有读得出来的重置时间。跳过的那一项照记录显示；跳过的是周额度时整个快照都不用。
     let buckets = quota.keys.sorted().compactMap { id -> UsageBucket? in
         guard let entry = quota[id] as? [String: Any],
-              let remaining = (entry["remaining_fraction"] as? NSNumber)?.doubleValue
+              let number = entry["remaining_fraction"] as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, (0 ... 1).contains(number.doubleValue)
         else {
             return nil
         }
-        return UsageBucket(id: plain(id), remaining: min(1, max(0, remaining)), resetTime: plain(entry["reset_time"] as? String ?? ""))
+        let reset = plain(entry["reset_time"] as? String ?? "")
+        guard number.doubleValue >= 1 || parseTimestamp(reset) != nil else {
+            return nil
+        }
+        return UsageBucket(id: plain(id), remaining: number.doubleValue, resetTime: reset)
     }
     return LiveQuota(updatedAt: updatedAt, buckets: buckets)
 }
