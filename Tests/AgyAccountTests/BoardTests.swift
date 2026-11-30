@@ -707,7 +707,7 @@ final class BoardTests: XCTestCase {
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
         XCTAssertGreaterThanOrEqual(model.state.quotaAge ?? 0, quotaFreshness)
-        XCTAssertTrue(model.lines.contains { $0.contains("alice") })
+        XCTAssertTrue(model.lines.contains { $0.contains("alice") }, "\(model.lines)")
 
         // 查到了，记录是新的：再开一个面板也不查。
         fixture.usage.snapshots = nil
@@ -725,6 +725,70 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(colabRefresher.started, colabStarted + 1)
         XCTAssertEqual(fixture.refresher.started, started + 1)
         later.panelClosed()
+    }
+
+    // 转圈按账号类型分开记，自己按时限停：在会话页（那里的重读不读账号记录）和换到 Colab 之后都一样。
+    @MainActor
+    func testQuotaSpinnerBelongsToOneProviderAndStopsOnItsOwn() async throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        let colabRefresher = ScriptedRefresher()
+        fixture.colab = ProviderServices(
+            keychain: MemoryKeychain(makeColabBlob(refresh: "colab-r1")),
+            codec: ColabLoginCodec(emailResolver: StaticColabEmailResolver(["colab-r1": "researcher@example.com"])),
+            launcher: ScriptedLauncher(),
+            usage: ScriptedUsage(),
+            refresher: colabRefresher
+        )
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["colab", "save", "researcher"]).code, 0)
+        func wait(until done: () -> Bool) async {
+            for _ in 0 ..< 300 where !done() {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        func panel(wait: TimeInterval) -> PanelModel {
+            PanelModel(
+                board: fixture.board,
+                executable: "/somewhere/agy-cs",
+                rereadEvery: 0.05,
+                quotaRefreshWait: wait,
+                shown: { true },
+                open: { _ in true }
+            )
+        }
+
+        // 查询一直没结束：到了时限就停，哪怕正停在会话页。
+        let quick = panel(wait: 0.3)
+        quick.panelOpened()
+        await wait { quick.refreshingQuota }
+        quick.selectTab(.session)
+        XCTAssertTrue(quick.refreshingQuota)
+        await wait { !quick.refreshingQuota }
+        XCTAssertFalse(quick.refreshingQuota)
+        quick.panelClosed()
+
+        // Antigravity 还在查时换到 Colab：两种各转各的，换回来仍在转。
+        let model = panel(wait: 30)
+        model.panelOpened()
+        await wait { model.refreshingQuota }
+        model.toggleProvider()
+        await wait { model.provider == .colab && model.busy == nil && colabRefresher.started > 0 }
+        XCTAssertTrue(model.refreshingQuota)
+        XCTAssertEqual(fixture.run(["colab", "refresh", "quota"]).code, 0)
+        await wait { !model.refreshingQuota }
+        XCTAssertFalse(model.refreshingQuota)
+        model.toggleProvider()
+        await wait { model.provider == .antigravity && model.busy == nil }
+        XCTAssertTrue(model.refreshingQuota)
+
+        // 在会话页查完了：不用等时限，下一次重读就停。
+        model.selectTab(.session)
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        await wait { !model.refreshingQuota }
+        XCTAssertFalse(model.refreshingQuota)
+        XCTAssertEqual(model.tab, .session)
+        model.panelClosed()
     }
 
     // 当前账号看钥匙串，不看 active：别的进程把钥匙串换成另一个已保存的登录，list、current 和面板都跟着变，active 被改正。

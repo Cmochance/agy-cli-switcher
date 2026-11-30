@@ -60,8 +60,8 @@ final class PanelModel: ObservableObject {
     @Published var hoveredHeatmapCell: HeatmapCell?
     @Published private(set) var loadingSession = false
     @Published private(set) var loadingStats = false
-    // 打开面板时在后台启动的那次额度查询还没查完。“刷新额度”按钮转圈，但照样能点。
-    @Published private(set) var refreshingQuota = false
+    // 打开面板时在后台启动、还没查完的额度查询，按账号类型记。“刷新额度”按钮转圈，但照样能点。
+    @Published private(set) var quotaLookups: Set<AccountProvider> = []
     var onKeepsOpenChanged: ((Bool) -> Void)?
     var onStatusTelemetryChanged: (() -> Void)?
 
@@ -93,13 +93,14 @@ final class PanelModel: ObservableObject {
     // 每种账号上一次自动启动额度查询的时间，用来限流。
     private var quotaStarts: [AccountProvider: Date] = [:]
     // 查询本身最多 10 秒，加上起进程的时间。过了这么久还没看到它结束，就不再转圈。
-    private let quotaRefreshWait: TimeInterval = 15
+    private let quotaRefreshWait: TimeInterval
 
     // shown 说面板现在是不是开着。
     init(
         board: AccountBoard = AccountBoard(),
         executable: String = Bundle.main.executablePath ?? CommandLine.arguments[0],
         rereadEvery: TimeInterval = 2,
+        quotaRefreshWait: TimeInterval = 15,
         shown: @escaping @MainActor () -> Bool = { false },
         open: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
         exit: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
@@ -113,6 +114,7 @@ final class PanelModel: ObservableObject {
         self.board = board
         self.executable = executable
         self.rereadEvery = rereadEvery
+        self.quotaRefreshWait = quotaRefreshWait
         self.shown = shown
         self.open = open
         self.loginRunner = loginRunner
@@ -120,6 +122,10 @@ final class PanelModel: ObservableObject {
         let initial = board.selectedProvider()
         self.provider = initial
         state = board.load(provider: initial)
+    }
+
+    var refreshingQuota: Bool {
+        quotaLookups.contains(provider)
     }
 
     var lines: [String] {
@@ -621,27 +627,51 @@ final class PanelModel: ObservableObject {
     }
 
     // starting 为真（面板刚打开、刚换了账号类型）并且额度记录过时，就和切换之后一样另起进程查一次，不占着面板。
-    // 60 秒内自动启动过就不再启动，上一次没查到也一样。查询期间转圈：看到有一次查询在启动之后结束了
-    // （usage-status.json 的 finished_at，查没查到都会写），或者等过了时限，就停。不看记录变没变新：总是查不到的账号会让它一直转。
+    // 60 秒内自动启动过就不再启动，上一次没查到也一样。查询期间转圈，按账号类型分开记：看到有一次查询在启动之后结束了
+    // （usage-status.json 的 finished_at，查没查到都会写），或者过了时限，就停。不看记录变没变新：总是查不到的账号会让它一直转。
     private func followQuota(_ fresh: BoardState, starting: Bool) {
         let now = Date()
-        let since = quotaStarts[fresh.provider].map { now.timeIntervalSince($0) }
-        if starting, busy == nil, !loggingIn, shouldRefreshQuota(age: fresh.quotaAge, sinceLastStart: since) {
-            quotaStarts[fresh.provider] = now
-            refreshingQuota = true
-            let board = board
-            let target = fresh.provider
-            work.async {
-                board.startQuotaRefresh(provider: target)
-            }
+        let target = fresh.provider
+        let since = quotaStarts[target].map { now.timeIntervalSince($0) }
+        guard starting, busy == nil, !loggingIn, shouldRefreshQuota(age: fresh.quotaAge, sinceLastStart: since) else {
+            settleQuota(target, lookupAge: fresh.quotaLookupAge)
             return
         }
+        quotaStarts[target] = now
+        quotaLookups.insert(target)
+        let board = board
+        work.async {
+            board.startQuotaRefresh(provider: target)
+        }
+        // 时限单独计，不靠重读：会话页的重读不读账号记录，换了账号类型之后也不再重读这一种。
+        DispatchQueue.main.asyncAfter(deadline: .now() + quotaRefreshWait) { [weak self] in
+            if self?.quotaStarts[target] == now {
+                self?.quotaLookups.remove(target)
+            }
+        }
+    }
+
+    private func settleQuota(_ target: AccountProvider, lookupAge: TimeInterval?) {
+        guard quotaLookups.contains(target), let start = quotaStarts[target], let lookupAge,
+              lookupAge < Date().timeIntervalSince(start)
+        else {
+            return
+        }
+        quotaLookups.remove(target)
+    }
+
+    // 会话页每两秒只重读会话，不读账号记录。查询还在转圈时另看一眼 usage-status.json，查完了就停，不用等到时限。
+    private func watchQuotaLookup() {
         guard refreshingQuota else {
             return
         }
-        let finished = since.flatMap { since in fresh.quotaLookupAge.map { $0 < since } } ?? false
-        if finished || (since ?? .infinity) >= quotaRefreshWait {
-            refreshingQuota = false
+        let board = board
+        let target = provider
+        work.async {
+            let age = board.quotaLookupAge(provider: target)
+            DispatchQueue.main.async {
+                self.settleQuota(target, lookupAge: age)
+            }
         }
     }
 
@@ -656,6 +686,7 @@ final class PanelModel: ObservableObject {
         if shown() {
             if provider == .antigravity && tab == .session {
                 reloadSession(force: false)
+                watchQuotaLookup()
             } else {
                 reload()
             }

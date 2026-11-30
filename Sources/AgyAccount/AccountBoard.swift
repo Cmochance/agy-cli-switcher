@@ -84,6 +84,8 @@ public struct AccountBoard: @unchecked Sendable {
         let text = Localizer(language: profile.resolvedLanguage())
         let said = Lines()
         let commands = scoped.commands(text: text, stdout: said.add, stderr: said.add)
+        // 先于名单和“没查到”的提示读：面板看到查询结束时，这一次读到的提示一定不比它旧。
+        let lookupAge = quotaLookupAge(provider: provider)
         func state(_ rows: [AccountRow], failed: Bool, listed: AccountListing? = nil) -> BoardState {
             BoardState(
                 rows: rows,
@@ -95,7 +97,7 @@ public struct AccountBoard: @unchecked Sendable {
                 blockOldWriteback: provider == .antigravity ? profile.blockOldWritebackEnabled() : false,
                 statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false,
                 quotaAge: listed?.quotaAge,
-                quotaLookupAge: listed?.lookupAge
+                quotaLookupAge: lookupAge
             )
         }
         do {
@@ -117,6 +119,13 @@ public struct AccountBoard: @unchecked Sendable {
     // 和切换之后一样另起进程执行 refresh quota，不等它查完；查到的结果写进记录，面板重读时带出来。
     public func startQuotaRefresh(provider: AccountProvider) {
         services.forProvider(provider).refresher.startDetached()
+    }
+
+    // 上一次额度查询结束了多久，查没查到都算；没查过时是 nil。只读 usage-status.json，不读钥匙串。
+    public func quotaLookupAge(provider: AccountProvider) -> TimeInterval? {
+        let profile = services.forProvider(provider).profile
+        let moment = parseTimestamp(profile.now()) ?? Date()
+        return profile.usageFinishedAt().map { moment.timeIntervalSince($0) }
     }
 
     public func perform(_ arguments: [String]) -> ActionOutcome {

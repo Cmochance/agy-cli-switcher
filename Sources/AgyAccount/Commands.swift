@@ -37,13 +37,11 @@ enum AccountCommandKind {
     case languageSet(String)
 }
 
-// list 和面板看到的账号，以及额度记录有多旧。面板用后两项决定打开时要不要查、查完没有。
+// list 和面板看到的账号，以及额度记录有多旧。面板用 quotaAge 决定打开时要不要查。
 struct AccountListing {
     var rows: [AccountRow]
     // 最旧那条额度记录查了多久：有账号还没有记录时按很久以前算，没有账号时是 nil。
     var quotaAge: TimeInterval?
-    // 上一次额度查询结束了多久，查没查到都算。没查过时是 nil。
-    var lookupAge: TimeInterval?
 }
 
 struct AccountCommands {
@@ -792,11 +790,7 @@ struct AccountCommands {
                 }
             )
         }
-        return AccountListing(
-            rows: rows,
-            quotaAge: checked.min().map { moment.timeIntervalSince($0) },
-            lookupAge: profile.usageFinishedAt().map { moment.timeIntervalSince($0) }
-        )
+        return AccountListing(rows: rows, quotaAge: checked.min().map { moment.timeIntervalSince($0) })
     }
 
     private func list() throws {
