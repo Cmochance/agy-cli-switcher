@@ -29,11 +29,19 @@ enum PanelPrompt: Equatable {
 }
 
 // 面板这一次打开的编号，主线程和面板的后台队列都会读，所以加锁。打开时换一个新编号，关上时作废。
-// run(ifCurrent:) 在锁里核对编号再执行：关上面板和启动查询进程不会交错，关上之后就领不到。
+// run(ifCurrent:) 在锁里核对编号再执行：关上面板、开始 Colab 登录和启动查询进程不会交错，关上之后或者登录期间就领不到。
+// 已经交出去的查询进程不受影响。
 final class PanelVisits: @unchecked Sendable {
     private let guarded = NSLock()
     private var number = 0
     private var isOpen = false
+    private var signingIn = false
+
+    func setSigningIn(_ value: Bool) {
+        guarded.lock()
+        defer { guarded.unlock() }
+        signingIn = value
+    }
 
     var current: Int? {
         guarded.lock()
@@ -62,7 +70,7 @@ final class PanelVisits: @unchecked Sendable {
     func run(ifCurrent ticket: Int, _ body: () -> Void) -> Bool {
         guarded.lock()
         defer { guarded.unlock() }
-        guard isOpen, number == ticket else {
+        guard isOpen, !signingIn, number == ticket else {
             return false
         }
         body()
@@ -85,7 +93,12 @@ final class PanelModel: ObservableObject {
         }
     }
     @Published private(set) var prompt: PanelPrompt?
-    @Published private(set) var loggingIn = false
+    @Published private(set) var loggingIn = false {
+        // Colab 登录等浏览器期间不自动启动额度查询。记进 PanelVisits，后台队列交出查询进程之前在同一把锁里看到它。
+        didSet {
+            visits.setSigningIn(loggingIn)
+        }
+    }
     @Published var draft = ""
     @Published private(set) var tab: PanelTab = .accounts
     @Published private(set) var sessionSnapshot: SessionTelemetrySnapshot?

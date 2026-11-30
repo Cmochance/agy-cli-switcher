@@ -91,6 +91,48 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertEqual(fixture.usage.calls.last, ["x"])
     }
 
+    // 手动刷新等锁期间，面板自动启动的那次只查了 bob：手动刷新照它的结果算的只有 bob，
+    // alice 哪怕已经有一条旧记录、或者更早没查到过，也要照查（PR #24 的审查意见）。
+    func testWaitingRefreshReusesOnlyAccountsTheOtherRoundChecked() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
+        let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: [])
+        let earlier = ToolProfile(home: fixture.home, now: { "2025-12-31T23:59:02Z" }, preferredLanguages: [])
+        let bob = CheckedAccount(name: "bob", email: "bob@example.com")
+        let empty = UsageSnapshot(planID: "", planName: "", buckets: [])
+        func whileTheOtherRoundRuns(publish: @escaping () throws -> Void) -> Int32 {
+            let held = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
+            XCTAssertEqual(flock(held, LOCK_EX), 0)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                try? publish()
+                flock(held, LOCK_UN)
+                close(held)
+            }
+            return fixture.run(["refresh", "quota"]).code
+        }
+
+        // alice 的记录是 58 秒前查的，bob 还没有记录；自动的那次只查了 bob。
+        try earlier.writeUsage("alice", empty, email: "alice@example.com")
+        XCTAssertEqual(whileTheOtherRoundRuns {
+            try profile.writeUsage("bob", empty, email: "bob@example.com")
+            try profile.writeUsageStatus(failed: [], checked: [bob])
+        }, 0)
+        XCTAssertEqual(fixture.usage.calls, [["alice"]])
+        XCTAssertEqual(Set(profile.usageStatus().checked), [bob, CheckedAccount(name: "alice", email: "alice@example.com")])
+
+        // alice 更早没查到过，自动的那次只查了 bob，把 alice 没查到的结果原样留着：手动刷新照查 alice。
+        try FileManager.default.removeItem(at: fixture.tool.usageURL("alice"))
+        let aliceFailed = FailedLookup(name: "alice", email: "alice@example.com", at: parseTimestamp("2025-12-31T23:59:50Z"))
+        XCTAssertEqual(whileTheOtherRoundRuns {
+            try profile.writeUsageStatus(failed: [aliceFailed], checked: [bob])
+        }, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice"])
+        XCTAssertEqual(profile.usageStatus().failed, [])
+    }
+
     func testDecodeAndNameRules() throws {
         let blob = makeBlob(email: "a@b.c", refresh: "r1", expiry: "2026-01-01T00:00:00Z")
         let meta = try decodeLogin(blob, source: .keychain)
@@ -729,16 +771,19 @@ final class AgyAccountTests: XCTestCase {
         fixture.usage.budget = 5
         let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: [])
         try fixture.writeLegacyRecord(name: "alice", blob: alice)
-        func releaseSoon(_ descriptor: Int32, publishing: Bool) {
+        let bobChecked = CheckedAccount(name: "bob", email: "bob@example.com")
+        let aliceChecked = CheckedAccount(name: "alice", email: "alice@example.com")
+        // publishing：持锁的那个进程查完时记下它查过的账号；nil 表示它没写完就没了。
+        func releaseSoon(_ descriptor: Int32, publishing: [CheckedAccount]?) {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
-                if publishing {
-                    try? profile.writeUsageStatus(failed: [])
+                if let publishing {
+                    try? profile.writeUsageStatus(failed: [], checked: publishing)
                 }
                 flock(descriptor, LOCK_UN)
                 close(descriptor)
             }
         }
-        releaseSoon(held, publishing: true)
+        releaseSoon(held, publishing: [bobChecked])
         let started = Date()
         let waited = fixture.run(["refresh", "quota"])
         XCTAssertEqual(waited.code, 0)
@@ -752,7 +797,7 @@ final class AgyAccountTests: XCTestCase {
         // 持锁的进程没写完就没了（轮次没变）：不拿上一次的结果顶替，照常全部查一遍。
         let again = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
         XCTAssertEqual(flock(again, LOCK_EX), 0)
-        releaseSoon(again, publishing: false)
+        releaseSoon(again, publishing: nil)
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
         XCTAssertEqual(fixture.usage.calls.count, 3)
         XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob"])
@@ -761,7 +806,7 @@ final class AgyAccountTests: XCTestCase {
         let round = profile.usageStatus().round
         let third = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
         XCTAssertEqual(flock(third, LOCK_EX), 0)
-        releaseSoon(third, publishing: true)
+        releaseSoon(third, publishing: [aliceChecked, bobChecked])
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
         XCTAssertEqual(fixture.usage.calls.count, 3)
         XCTAssertEqual(profile.usageStatus().round, round + 1)

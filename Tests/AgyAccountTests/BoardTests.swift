@@ -898,6 +898,13 @@ final class BoardTests: XCTestCase {
         XCTAssertFalse(visits.run(ifCurrent: first!) { started += 1 })
         XCTAssertTrue(visits.run(ifCurrent: visits.current!) { started += 1 })
         XCTAssertEqual(started, 2)
+
+        // Colab 登录等浏览器期间领不到，登录结束之后同一次打开又能领到。
+        visits.setSigningIn(true)
+        XCTAssertFalse(visits.run(ifCurrent: visits.current!) { started += 1 })
+        visits.setSigningIn(false)
+        XCTAssertTrue(visits.run(ifCurrent: visits.current!) { started += 1 })
+        XCTAssertEqual(started, 3)
     }
 
     // 当前账号看钥匙串，不看 active：别的进程把钥匙串换成另一个已保存的登录，list、current 和面板都跟着变，active 被改正。

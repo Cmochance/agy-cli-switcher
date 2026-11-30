@@ -25,6 +25,12 @@ struct QuotaRecord: Equatable {
     var fetchedAt: Date?
 }
 
+// 一个账号：名字和它当时存的邮箱。
+struct CheckedAccount: Hashable {
+    var name: String
+    var email: String
+}
+
 // 某一次查询里没查到的账号。旧格式的 usage-status.json 只记了名字，email 和 at 是 nil，不能凭它跳过一个账号。
 struct FailedLookup: Equatable {
     var name: String

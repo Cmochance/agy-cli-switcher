@@ -415,8 +415,9 @@ struct AccountCommands {
     // 这一次查哪些账号：
     // - 面板自动启动的那一次（request，refresh quota --if-stale <编号>）：拿到锁之后按 quotaLookupTargets 再算，只查还该查的；
     //   别的账号的记录和没查到的结果（连同没查到的时间）原样留着。一个也不用查时只记下编号，不加轮次。
-    // - 拿锁前后轮次变了：等锁期间另一个进程查完了一轮。它查到的直接用，它没查到的照它的结果算，只补查它没见过的账号。
-    //   持锁的进程没写完就没了时轮次不变，照常全部查。
+    // - 拿锁前后轮次变了：等锁期间另一个进程查完了一轮。只有那一轮真的查过的账号（round_accounts，同名同邮箱，
+    //   查到没查到都算）照它的结果算，别的账号照查，哪怕已经有记录、或者更早没查到过：那一轮可能只查了面板要查的几个。
+    //   等锁期间查完了不止一轮时只认最后一轮。持锁的进程没写完就没了时轮次不变，照常全部查。
     // - 其余：全部查一遍。
     // 一个都没查（另一个进程那一轮全包了）时不写 usage-status.json：不加轮次，也不续上没查到的时间。
     private func refreshQuota(request: String?) throws {
@@ -443,9 +444,7 @@ struct AccountCommands {
                 return
             }
         } else if status.round != roundBefore {
-            scope = Set(records.filter { record in
-                record.fetchedAt == nil && !status.failed.contains { $0.name == record.name && sameAccount($0) }
-            }.map(\.name))
+            scope = Set(records.filter { !status.checked.contains(CheckedAccount(name: $0.name, email: $0.email)) }.map(\.name))
         } else {
             scope = Set(records.map(\.name))
         }
@@ -478,7 +477,12 @@ struct AccountCommands {
             return (try? profile.writeUsage(login.name, snapshot, email: login.email)) == nil
         }.map { FailedLookup(name: $0.name, email: $0.email, at: moment) }
         if !scope.isEmpty {
-            try profile.writeUsageStatus(failed: failed, request: request)
+            // 这一轮查过的账号：这次查的，加上照前一轮的结果算的那些（它们的结果和前一轮一样新）。
+            let reusedAccounts = request == nil && status.round != roundBefore
+                ? status.checked.filter { emails[$0.name] == $0.email && !scope.contains($0.name) }
+                : []
+            let checked = scope.sorted().map { CheckedAccount(name: $0, email: emails[$0] ?? "") } + reusedAccounts
+            try profile.writeUsageStatus(failed: failed, checked: checked, request: request)
         }
         if request == nil {
             try list()

@@ -82,6 +82,8 @@ struct UsageStatus {
     var failed: [FailedLookup]
     // 面板自动启动的那一次查询（refresh quota --if-stale <编号>）结束时记下的编号。
     var lastRequest: String?
+    // 写下这一轮的查询真的查过（或者照前一轮的结果算过）的账号，查到没查到都算。等锁的查询只照这些账号的结果算。
+    var checked: [CheckedAccount] = []
 }
 
 struct ToolProfile {
@@ -379,7 +381,8 @@ struct ToolProfile {
     // 后来的查询靠 round 变没变分辨“等锁期间有没有一轮查完”，不比较时间。只是记下面板的编号时两个都不动。
     // failed 里每一项带着邮箱和没查到的时间；另外照旧写一份只有名字的 failed，给旧版本看。
     // request 是 nil 时保留上一次记下的面板编号，免得面板还没看到就被手动查询盖掉。
-    func writeUsageStatus(failed: [FailedLookup], request: String? = nil, newRound: Bool = true) throws {
+    // checked 是这一轮查过的账号，写进 round_accounts；只记下编号时沿用上一轮的。
+    func writeUsageStatus(failed: [FailedLookup], checked: [CheckedAccount] = [], request: String? = nil, newRound: Bool = true) throws {
         let previous = usageStatus()
         let stamp = ISO8601DateFormatter()
         var object: [String: Any] = [
@@ -392,6 +395,7 @@ struct ToolProfile {
                 return item
             },
         ]
+        object["round_accounts"] = (newRound ? checked : previous.checked).map { ["name": $0.name, "email": $0.email] }
         object["finished_at"] = newRound ? now() : previous.finishedAt.map(stamp.string(from:))
         object["last_request"] = request ?? previous.lastRequest
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
@@ -411,7 +415,13 @@ struct ToolProfile {
             round: object?["round"] as? Int ?? 0,
             finishedAt: (object?["finished_at"] as? String).flatMap(parseTimestamp),
             failed: accounts ?? (object?["failed"] as? [String] ?? []).map { FailedLookup(name: $0) },
-            lastRequest: object?["last_request"] as? String
+            lastRequest: object?["last_request"] as? String,
+            checked: (object?["round_accounts"] as? [[String: String]] ?? []).compactMap { item in
+                guard let name = item["name"], let email = item["email"] else {
+                    return nil
+                }
+                return CheckedAccount(name: name, email: email)
+            }
         )
     }
 
