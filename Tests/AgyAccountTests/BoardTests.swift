@@ -618,10 +618,9 @@ final class BoardTests: XCTestCase {
                 UsageBucket(id: "gemini-weekly", remaining: 0.5, resetTime: "2026-01-06T00:00:00Z"),
             ]),
         ]
-        XCTAssertEqual(board.load().quotaRound, 0)
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
         XCTAssertFalse(board.load().quotaDue)
-        XCTAssertEqual(board.load().quotaRound, 1)
+        XCTAssertNil(board.load().quotaReceipt)
         let recorded = board.load().rows.map(\.usage)
 
         let file = try XCTUnwrap(fixture.locations.liveQuotaFile)
@@ -709,7 +708,7 @@ final class BoardTests: XCTestCase {
 
         let model = panel()
         model.panelOpened()
-        await wait { fixture.refresher.started > started }
+        await wait { fixture.refresher.started > started && model.refreshingQuota }
         XCTAssertEqual(fixture.refresher.started, started + 1)
         XCTAssertEqual(fixture.refresher.startedIfStale, 1)
         XCTAssertTrue(model.refreshingQuota)
@@ -722,9 +721,10 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(fixture.refresher.started, started + 1)
         XCTAssertTrue(model.refreshingQuota)
 
-        // 另一个进程查完了，哪怕一个账号也没查到：下一次重读就不再转圈。
+        // 它启动的那个查询进程查完了，哪怕一个账号也没查到：看到自己的编号，下一次重读就不再转圈。
         fixture.usage.snapshots = [:]
-        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 1)
+        let request = try XCTUnwrap(fixture.refresher.requests.last)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", request]).code, 1)
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
         XCTAssertFalse(model.state.quotaDue)
@@ -794,9 +794,9 @@ final class BoardTests: XCTestCase {
         model.panelOpened()
         await wait { model.refreshingQuota }
         model.toggleProvider()
-        await wait { model.provider == .colab && model.busy == nil && colabRefresher.started > 0 }
+        await wait { model.provider == .colab && model.busy == nil && colabRefresher.started > 0 && model.refreshingQuota }
         XCTAssertTrue(model.refreshingQuota)
-        XCTAssertEqual(fixture.run(["colab", "refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.run(["colab", "refresh", "quota", "--if-stale", try XCTUnwrap(colabRefresher.requests.last)]).code, 0)
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
         model.toggleProvider()
@@ -805,7 +805,7 @@ final class BoardTests: XCTestCase {
 
         // 在会话页查完了：不用等时限，下一次重读就停。
         model.selectTab(.session)
-        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", try XCTUnwrap(fixture.refresher.requests.last)]).code, 0)
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
         XCTAssertEqual(model.tab, .session)
@@ -854,14 +854,21 @@ final class BoardTests: XCTestCase {
         XCTAssertFalse(model.refreshingQuota)
 
         model.panelOpened()
-        await wait { fixture.refresher.started > started }
+        await wait { fixture.refresher.started > started && model.refreshingQuota }
         XCTAssertEqual(fixture.refresher.started, started + 1)
         XCTAssertTrue(model.refreshingQuota)
         try? await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(model.refreshingQuota)
+        // 别的查询查完一轮（轮次变了）不算：它不一定查了这一次要查的账号，只认自己的编号（R2-05）。
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(model.refreshingQuota)
+        // 自己的查询进程拿到锁时已经不用查了：照样记下编号，转圈停下，usage-status.json 的轮次不加。
+        let round = ToolProfile(home: fixture.home, now: { "" }, preferredLanguages: []).usageStatus().round
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", try XCTUnwrap(fixture.refresher.requests.last)]).code, 0)
         await wait { !model.refreshingQuota }
         XCTAssertFalse(model.refreshingQuota)
+        XCTAssertEqual(ToolProfile(home: fixture.home, now: { "" }, preferredLanguages: []).usageStatus().round, round)
 
         model.toggleProvider()
         model.panelClosed()
@@ -870,6 +877,27 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(model.provider, .colab)
         XCTAssertEqual(colabRefresher.started, 0)
         XCTAssertEqual(fixture.refresher.started, started + 1)
+    }
+
+    // 后台队列在真正启动查询进程前领取这一次打开的编号：面板关上之后领不到，重开之后旧编号也领不到（R2-04）。
+    func testPanelVisitsHandOffOnlyWhileTheSameVisitIsOpen() {
+        let visits = PanelVisits()
+        XCTAssertNil(visits.current)
+        visits.open()
+        let first = visits.current
+        XCTAssertNotNil(first)
+        visits.open()
+        XCTAssertEqual(visits.current, first)
+        var started = 0
+        XCTAssertTrue(visits.run(ifCurrent: first!) { started += 1 })
+        visits.close()
+        XCTAssertNil(visits.current)
+        XCTAssertFalse(visits.run(ifCurrent: first!) { started += 1 })
+        visits.open()
+        XCTAssertNotEqual(visits.current, first)
+        XCTAssertFalse(visits.run(ifCurrent: first!) { started += 1 })
+        XCTAssertTrue(visits.run(ifCurrent: visits.current!) { started += 1 })
+        XCTAssertEqual(started, 2)
     }
 
     // 当前账号看钥匙串，不看 active：别的进程把钥匙串换成另一个已保存的登录，list、current 和面板都跟着变，active 被改正。

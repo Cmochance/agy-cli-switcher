@@ -303,13 +303,14 @@ func parse(_ arguments: [String]) throws -> AccountCommandKind {
     case "refresh":
         switch Array(arguments.dropFirst()) {
         case ["quota"]:
-            return .refreshQuota(onlyIfStale: false)
-        case ["quota", "--if-stale"]:
-            return .refreshQuota(onlyIfStale: true)
+            return .refreshQuota(request: nil)
         case ["quota", "--detach"]:
-            return .refreshQuotaDetached(onlyIfStale: false)
-        case ["quota", "--detach", "--if-stale"]:
-            return .refreshQuotaDetached(onlyIfStale: true)
+            return .refreshQuotaDetached(request: nil)
+        // 面板自动启动的那一次带着编号。编号会写进 usage-status.json，按名字的规则检查，不接受别的字符。
+        case let rest where rest.count == 3 && rest[0 ... 1] == ["quota", "--if-stale"] && (try? checkName(rest[2])) != nil:
+            return .refreshQuota(request: rest[2])
+        case let rest where rest.count == 4 && rest[0 ... 2] == ["quota", "--detach", "--if-stale"] && (try? checkName(rest[3])) != nil:
+            return .refreshQuotaDetached(request: rest[3])
         default:
             throw UsageFailure(.refreshNeedsQuota)
         }

@@ -71,10 +71,17 @@ struct ToolLocations {
     }
 }
 
+// 下一轮的编号。文件里的值不正常（负数、已经到了 Int.max）时从 1 重新数，不做会溢出的加法。
+func nextRound(after round: Int) -> Int {
+    (0 ..< Int.max).contains(round) ? round + 1 : 1
+}
+
 struct UsageStatus {
     var round: Int
     var finishedAt: Date?
-    var failed: [String]
+    var failed: [FailedLookup]
+    // 面板自动启动的那一次查询（refresh quota --if-stale <编号>）结束时记下的编号。
+    var lastRequest: String?
 }
 
 struct ToolProfile {
@@ -368,9 +375,25 @@ struct ToolProfile {
         return descriptor
     }
 
-    // 只在拿着 usage.lock 时写。round 每写一次加一，面板和后来的查询靠它分辨“有没有一轮新的查完了”，不比较时间。
-    func writeUsageStatus(failed: [String]) throws {
-        let object: [String: Any] = ["finished_at": now(), "failed": failed, "round": usageStatus().round + 1]
+    // 只在拿着 usage.lock 时写。newRound：这一次真的查过（联网或者读保存的副本失败），round 换成下一轮、finished_at 换成现在；
+    // 后来的查询靠 round 变没变分辨“等锁期间有没有一轮查完”，不比较时间。只是记下面板的编号时两个都不动。
+    // failed 里每一项带着邮箱和没查到的时间；另外照旧写一份只有名字的 failed，给旧版本看。
+    // request 是 nil 时保留上一次记下的面板编号，免得面板还没看到就被手动查询盖掉。
+    func writeUsageStatus(failed: [FailedLookup], request: String? = nil, newRound: Bool = true) throws {
+        let previous = usageStatus()
+        let stamp = ISO8601DateFormatter()
+        var object: [String: Any] = [
+            "round": newRound ? nextRound(after: previous.round) : previous.round,
+            "failed": Array(Set(failed.map(\.name))).sorted(),
+            "failed_accounts": failed.map { entry -> [String: Any] in
+                var item: [String: Any] = ["name": entry.name]
+                item["email"] = entry.email
+                item["at"] = entry.at.map(stamp.string(from:))
+                return item
+            },
+        ]
+        object["finished_at"] = newRound ? now() : previous.finishedAt.map(stamp.string(from:))
+        object["last_request"] = request ?? previous.lastRequest
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try AtomicFile.write(locations.usageStatusFile, String(decoding: data, as: UTF8.self) + "\n")
     }
@@ -379,10 +402,16 @@ struct ToolProfile {
     func usageStatus() -> UsageStatus {
         let object = (try? Data(contentsOf: locations.usageStatusFile))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        let accounts = (object?["failed_accounts"] as? [[String: Any]])?.compactMap { item -> FailedLookup? in
+            (item["name"] as? String).map { name in
+                FailedLookup(name: name, email: item["email"] as? String, at: (item["at"] as? String).flatMap(parseTimestamp))
+            }
+        }
         return UsageStatus(
             round: object?["round"] as? Int ?? 0,
             finishedAt: (object?["finished_at"] as? String).flatMap(parseTimestamp),
-            failed: object?["failed"] as? [String] ?? []
+            failed: accounts ?? (object?["failed"] as? [String] ?? []).map { FailedLookup(name: $0) },
+            lastRequest: object?["last_request"] as? String
         )
     }
 

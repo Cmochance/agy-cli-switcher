@@ -8,8 +8,8 @@ enum AccountCommandKind {
     case add(handoff: Bool)
     case change(String)
     case next
-    case refreshQuota(onlyIfStale: Bool)
-    case refreshQuotaDetached(onlyIfStale: Bool)
+    case refreshQuota(request: String?)
+    case refreshQuotaDetached(request: String?)
     case rename(from: String?, to: String)
     case move(String, to: String)
     case remove(String, force: Bool, expecting: String?)
@@ -37,7 +37,7 @@ enum AccountCommandKind {
     case languageSet(String)
 }
 
-// list 和面板看到的账号。quotaDue：按 quotaLookupDue 的规则，现在要不要再查一次额度，面板打开时用它决定要不要查。
+// list 和面板看到的账号。quotaDue：按 quotaLookupTargets，现在有没有账号该查额度，面板打开时用它决定要不要查。
 struct AccountListing {
     var rows: [AccountRow]
     var quotaDue: Bool
@@ -123,10 +123,10 @@ struct AccountCommands {
             try locked { try switchTo(name) }
         case .next:
             try locked { try next() }
-        case .refreshQuota(let onlyIfStale):
-            try refreshQuota(onlyIfStale: onlyIfStale)
-        case .refreshQuotaDetached(let onlyIfStale):
-            refresher.spawnWorker(onlyIfStale: onlyIfStale)
+        case .refreshQuota(let request):
+            try refreshQuota(request: request)
+        case .refreshQuotaDetached(let request):
+            refresher.spawnWorker(request: request)
         case .rename(let from, let to):
             try locked { try rename(from: from, to: to) }
         case .move(let name, let position):
@@ -410,11 +410,16 @@ struct AccountCommands {
         try launchToolIfNeeded()
     }
 
-    // 联网查询所有已保存账号的套餐和额度。联网只用保存的副本；开始前和最后列出来时各读一次钥匙串里的当前登录。
+    // 联网查询已保存账号的套餐和额度。联网只用保存的副本；开始前读一次钥匙串里的当前登录，手动查询列出结果时再读一次。
     // 切换之后由另一个进程执行这条指令，所以这里出什么问题都不影响切换。
-    // onlyIfStale 是面板自动启动的那一次：面板读记录之后、这里拿到锁之前，别的查询可能刚查完。拿到锁之后按同一条规则再看一次，
-    // 不用查就直接退出，不写 usage-status.json，也不改轮次。
-    private func refreshQuota(onlyIfStale: Bool) throws {
+    // 这一次查哪些账号：
+    // - 面板自动启动的那一次（request，refresh quota --if-stale <编号>）：拿到锁之后按 quotaLookupTargets 再算，只查还该查的；
+    //   别的账号的记录和没查到的结果（连同没查到的时间）原样留着。一个也不用查时只记下编号，不加轮次。
+    // - 拿锁前后轮次变了：等锁期间另一个进程查完了一轮。它查到的直接用，它没查到的照它的结果算，只补查它没见过的账号。
+    //   持锁的进程没写完就没了时轮次不变，照常全部查。
+    // - 其余：全部查一遍。
+    // 一个都没查（另一个进程那一轮全包了）时不写 usage-status.json：不加轮次，也不续上没查到的时间。
+    private func refreshQuota(request: String?) throws {
         let started = DispatchTime.now()
         // 当前登录还没保存过的话先存下来，这一次就把它一起查了，不用再另起一个进程。
         _ = currentLogin(refreshing: false)
@@ -423,25 +428,35 @@ struct AccountCommands {
             throw AccountFailure(.usageBusy)
         }
         defer { close(lock) }
-        if onlyIfStale, !quotaLookupDue(quotaRecords(), status: profile.usageStatus(), at: parseTimestamp(profile.now()) ?? Date()) {
-            return
+        let moment = parseTimestamp(profile.now()) ?? Date()
+        let status = profile.usageStatus()
+        let records = quotaRecords()
+        let emails = Dictionary(records.map { ($0.name, $0.email) }, uniquingKeysWith: { first, _ in first })
+        func sameAccount(_ entry: FailedLookup) -> Bool {
+            entry.email != nil && entry.email == emails[entry.name]
         }
-        // 拿锁前后轮次变了，说明这期间另一个进程查完了一轮：它查过的账号直接用它记下的结果，只补查它没见过的。
-        // 持锁的进程没写完就没了时轮次不变，照常全部查一遍。
-        let reused = profile.usageStatus().round != roundBefore
-        let earlier = reused ? failedRefresh() : []
-        var failed: [String] = []
+        let scope: Set<String>
+        if let request {
+            scope = Set(quotaLookupTargets(records, failed: status.failed, at: moment))
+            if scope.isEmpty {
+                try profile.writeUsageStatus(failed: status.failed, request: request, newRound: false)
+                return
+            }
+        } else if status.round != roundBefore {
+            scope = Set(records.filter { record in
+                record.fetchedAt == nil && !status.failed.contains { $0.name == record.name && sameAccount($0) }
+            }.map(\.name))
+        } else {
+            scope = Set(records.map(\.name))
+        }
+        var failed = status.failed.filter { !scope.contains($0.name) && sameAccount($0) }
         var saved: [(name: String, blob: String, email: String)] = []
-        for name in profile.names() {
+        for name in profile.names() where scope.contains(name) {
             guard let login = try? files.readSaved(name) else {
-                failed.append(name)
+                failed.append(FailedLookup(name: name, email: emails[name], at: moment))
                 continue
             }
-            if earlier.contains(name) {
-                failed.append(name)
-            } else if !reused || profile.readUsage(name, email: login.meta.email) == nil {
-                saved.append((name, login.blob, login.meta.email))
-            }
+            saved.append((name, login.blob, login.meta.email))
         }
         let spent = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000_000
         let fetched = saved.isEmpty
@@ -461,12 +476,16 @@ struct AccountCommands {
             // 模型列表这次没取到或无法判定时，沿用上次记下的结果。
             snapshot.modelsLocked = snapshot.modelsLocked ?? profile.readUsage(login.name, email: login.email)?.modelsLocked
             return (try? profile.writeUsage(login.name, snapshot, email: login.email)) == nil
-        }.map(\.name)
-        failed.sort()
-        try profile.writeUsageStatus(failed: failed)
-        try list()
-        if !failed.isEmpty {
-            throw AccountFailure(.usageFailed, failed.joined(separator: ", "))
+        }.map { FailedLookup(name: $0.name, email: $0.email, at: moment) }
+        if !scope.isEmpty {
+            try profile.writeUsageStatus(failed: failed, request: request)
+        }
+        if request == nil {
+            try list()
+        }
+        let names = Array(Set(failed.map(\.name))).sorted()
+        if !names.isEmpty {
+            throw AccountFailure(.usageFailed, names.joined(separator: ", "))
         }
     }
 
@@ -482,9 +501,14 @@ struct AccountCommands {
         return failed.isEmpty ? nil : text.line(.usageFailed, failed.joined(separator: ", "))
     }
 
+    // 上一次没查到、而且还是同一个账号的名字。名字后来存成了另一个邮箱时，前一个邮箱的提示不挂在它上面；
+    // 旧格式只记了名字，照旧按名字提示。
     private func failedRefresh() -> [String] {
-        let names = profile.names()
-        return profile.usageStatus().failed.filter(names.contains)
+        let failed = profile.usageStatus().failed
+        return profile.names().filter { name in
+            let email = try? profile.read(name).email
+            return failed.contains { $0.name == name && ($0.email == nil || $0.email == email) }
+        }
     }
 
     private func keepSnapshot(_ snapshot: ObservedLogin) throws {
@@ -785,7 +809,7 @@ struct AccountCommands {
             }
             let isCurrent = !activeEmail.isEmpty && meta.email == activeEmail
             let record = profile.readUsageRecord(name, email: meta.email)
-            records.append(QuotaRecord(name: name, fetchedAt: record?.fetchedAt))
+            records.append(QuotaRecord(name: name, email: meta.email, fetchedAt: record?.fetchedAt))
             var shown = record?.snapshot
             if isCurrent, let record, let liveQuota,
                let mixed = applyLiveQuota(liveQuota, to: record.snapshot, fetchedAt: record.fetchedAt)
@@ -801,13 +825,15 @@ struct AccountCommands {
                 }
             )
         }
-        return AccountListing(rows: rows, quotaDue: quotaLookupDue(records, status: profile.usageStatus(), at: moment))
+        let due = !quotaLookupTargets(records, failed: profile.usageStatus().failed, at: moment).isEmpty
+        return AccountListing(rows: rows, quotaDue: due)
     }
 
-    // 每个账号对得上现在邮箱的那条额度记录是什么时候查的。refresh quota --if-stale 拿到锁之后用它重新判断。
+    // 每个账号现在存的邮箱，以及对得上这个邮箱的那条额度记录是什么时候查的。查询拿到锁之后用它重新算要查谁。
     private func quotaRecords() -> [QuotaRecord] {
         profile.names().map { name in
-            QuotaRecord(name: name, fetchedAt: (try? profile.read(name)).flatMap { profile.readUsageRecord(name, email: $0.email)?.fetchedAt })
+            let email = (try? profile.read(name).email) ?? ""
+            return QuotaRecord(name: name, email: email, fetchedAt: profile.readUsageRecord(name, email: email)?.fetchedAt)
         }
     }
 

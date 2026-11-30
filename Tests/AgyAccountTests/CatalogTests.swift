@@ -62,6 +62,20 @@ final class CatalogTests: XCTestCase {
             let help = try XCTUnwrap(byLanguage[language]?.values["help"])
             XCTAssertTrue(help.contains(phrase), "\(language.rawValue) help: refresh quota and the keychain")
         }
+
+        // 不带旧名字的 rename 要读钥匙串找当前账号；list 只在遇到没见过的 Colab 登录时联网查邮箱。
+        let precise: [AppLanguage: [String]] = [
+            .simplifiedChinese: ["读一次钥匙串确认当前账号", "不带旧名字的 rename", "会联网查一次它的邮箱"],
+            .traditionalChinese: ["讀一次鑰匙圈確認目前帳號", "不帶舊名字的 rename", "會連網查一次它的電子郵件"],
+            .english: ["Reads the keychain once to find it", "rename without an old name", "ask Google once for that login's email"],
+            .japanese: ["キーチェーンを一度読みます", "古い名前を付けない rename", "そのメールアドレスを一度 Google に問い合わせます"],
+        ]
+        for (language, phrases) in precise {
+            let help = try XCTUnwrap(byLanguage[language]?.values["help"])
+            for phrase in phrases {
+                XCTAssertTrue(help.contains(phrase), "\(language.rawValue) help missing \(phrase)")
+            }
+        }
     }
 
     func testKnownSimplifiedLines() {

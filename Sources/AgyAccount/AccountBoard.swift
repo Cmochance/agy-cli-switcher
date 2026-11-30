@@ -33,10 +33,10 @@ public struct BoardState {
     public var provider: AccountProvider = .antigravity
     public var blockOldWriteback: Bool = false
     public var statusTelemetry: Bool = false
-    // 读出来的那一刻要不要再查一次额度（quotaLookupDue）。面板打开时用它决定要不要在后台查。
+    // 读出来的那一刻有没有账号该查额度（quotaLookupTargets 不为空）。面板打开时用它决定要不要在后台查。
     public var quotaDue: Bool = false
-    // 已经查完了几轮额度（usage-status.json 的 round，查没查到都算）。面板靠它变没变知道自己启动的那次查完没有。
-    public var quotaRound: Int = 0
+    // 面板自动启动的查询最后一次记下的编号（usage-status.json 的 last_request）。面板看到自己的编号就知道那一次结束了。
+    public var quotaReceipt: String? = nil
 }
 
 public struct ActionOutcome {
@@ -84,8 +84,8 @@ public struct AccountBoard: @unchecked Sendable {
         let text = Localizer(language: profile.resolvedLanguage())
         let said = Lines()
         let commands = scoped.commands(text: text, stdout: said.add, stderr: said.add)
-        // 先于名单和“没查到”的提示读：面板看到轮次变了时，这一次读到的记录和提示一定不比那一轮旧。
-        let round = quotaRound(provider: provider)
+        // 先于名单和“没查到”的提示读：面板看到自己的编号时，这一次读到的记录和提示一定不比那一次旧。
+        let receipt = quotaReceipt(provider: provider)
         func state(_ rows: [AccountRow], failed: Bool, listed: AccountListing? = nil) -> BoardState {
             BoardState(
                 rows: rows,
@@ -97,7 +97,7 @@ public struct AccountBoard: @unchecked Sendable {
                 blockOldWriteback: provider == .antigravity ? profile.blockOldWritebackEnabled() : false,
                 statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false,
                 quotaDue: listed?.quotaDue ?? false,
-                quotaRound: round
+                quotaReceipt: receipt
             )
         }
         do {
@@ -116,15 +116,15 @@ public struct AccountBoard: @unchecked Sendable {
         return state([], failed: true)
     }
 
-    // 和切换之后一样另起进程执行 refresh quota，不等它查完；查到的结果写进记录，面板重读时带出来。
-    // 带 --if-stale：拿到锁时按同一条规则再看一次，这期间别的查询已经查过了就不再查。
-    public func startQuotaRefresh(provider: AccountProvider) {
-        services.forProvider(provider).refresher.startDetached(onlyIfStale: true)
+    // 和切换之后一样另起进程执行 refresh quota --if-stale <request>，不等它查完；查到的结果写进记录，面板重读时带出来。
+    // 查询进程拿到锁之后按同一条规则再算要查谁，这期间别的查询已经查过的就不再查。
+    public func startQuotaRefresh(provider: AccountProvider, request: String) {
+        services.forProvider(provider).refresher.startDetached(request: request)
     }
 
-    // 已经查完了几轮额度。只读 usage-status.json，不读钥匙串。
-    public func quotaRound(provider: AccountProvider) -> Int {
-        services.forProvider(provider).profile.usageStatus().round
+    // 面板自动启动的查询最后一次记下的编号。只读 usage-status.json，不读钥匙串。
+    public func quotaReceipt(provider: AccountProvider) -> String? {
+        services.forProvider(provider).profile.usageStatus().lastRequest
     }
 
     public func perform(_ arguments: [String]) -> ActionOutcome {

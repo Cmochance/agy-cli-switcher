@@ -10,36 +10,85 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
         try FileManager.default.createDirectory(at: fixture.tool.usageLockFile, withIntermediateDirectories: true)
         XCTAssertNotEqual(fixture.run(["refresh", "quota"]).code, 0)
-        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
         XCTAssertTrue(fixture.usage.calls.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageStatusFile.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageURL("alice").path))
     }
 
-    // 面板自动启动的那一次带 --if-stale：拿到锁之后按同一条规则再看，刚查过就不查，也不改 usage-status.json。手动的照样查。
-    func testIfStaleLookupSkipsWhenARoundJustFinished() throws {
+    // 面板自动启动的那一次带 --if-stale <编号>：拿到锁之后再算要查谁，只查这些（R2-01）；
+    // 一个都不用查时只记下编号，不加轮次、不动没查到的结果。手动的照样全查。
+    func testIfStaleLookupQueriesOnlyAccountsStillDue() throws {
         let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
         defer { fixture.cleanup() }
         XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
-        XCTAssertEqual(fixture.run(["refresh", "quota", "--detach", "--if-stale"]).code, 0)
-        XCTAssertEqual(fixture.refresher.workers, 1)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--detach", "--if-stale", "req-0"]).code, 0)
         XCTAssertEqual(fixture.refresher.workersIfStale, 1)
-        for wrong in [["refresh", "quota", "--if-stale", "--detach"], ["refresh", "quota", "--if-stale", "--if-stale"]] {
-            XCTAssertEqual(fixture.run(wrong).code, 2)
+        XCTAssertEqual(fixture.refresher.requests, ["req-0"])
+        for wrong in [
+            ["refresh", "quota", "--if-stale"],
+            ["refresh", "quota", "--if-stale", "--detach"],
+            ["refresh", "quota", "--if-stale", "../x"],
+            ["refresh", "quota", "--if-stale", "req", "more"],
+            ["refresh", "quota", "--detach", "--if-stale"],
+        ] {
+            XCTAssertEqual(fixture.run(wrong).code, 2, "\(wrong)")
         }
         let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: ["zh-Hans"])
 
-        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
         XCTAssertEqual(fixture.usage.calls, [["alice"]])
         XCTAssertEqual(profile.usageStatus().round, 1)
-        let status = try Data(contentsOf: fixture.tool.usageStatusFile)
-        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale"]).code, 0)
+        XCTAssertEqual(profile.usageStatus().lastRequest, "req-1")
+
+        let before = profile.usageStatus()
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-2"]).code, 0)
         XCTAssertEqual(fixture.usage.calls.count, 1)
-        XCTAssertEqual(try Data(contentsOf: fixture.tool.usageStatusFile), status)
+        XCTAssertEqual(profile.usageStatus().round, before.round)
+        XCTAssertEqual(profile.usageStatus().finishedAt, before.finishedAt)
+        XCTAssertEqual(profile.usageStatus().lastRequest, "req-2")
+
+        // 后来存的 bob 要查；alice 刚查过不再查。
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-3"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["bob"])
+        XCTAssertEqual(profile.usageStatus().round, 2)
+
+        // alice 30 秒前没查到：不重试，也不把她没查到的时间续上；后来存的 carol 照查。
+        try FileManager.default.removeItem(at: fixture.tool.usageURL("alice"))
+        let thirtySecondsAgo = try XCTUnwrap(parseTimestamp("2025-12-31T23:59:30Z"))
+        let aliceFailed = FailedLookup(name: "alice", email: "alice@example.com", at: thirtySecondsAgo)
+        try profile.writeUsageStatus(failed: [aliceFailed])
+        fixture.keychain.blob = makeBlob(email: "carol@example.com", refresh: "c")
+        XCTAssertEqual(fixture.run(["save", "carol"]).code, 0)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale", "req-4"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["carol"])
+        XCTAssertEqual(profile.usageStatus().failed, [aliceFailed])
+        XCTAssertTrue(fixture.run(["list"]).errors.contains { $0.contains("alice") })
 
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
-        XCTAssertEqual(fixture.usage.calls.count, 2)
-        XCTAssertEqual(profile.usageStatus().round, 2)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob", "carol"])
+        XCTAssertEqual(profile.usageStatus().failed, [])
+    }
+
+    // 名字后来存成了另一个邮箱：前一个邮箱没查到的结果不算它的（R2-02）。面板自动启动的那次照查它，也不再提示它没查到。
+    func testAFailureBelongsToTheAccountNotJustTheName() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "x"]).code, 0)
+        fixture.usage.snapshots = [:]
+        XCTAssertNotEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertTrue(fixture.run(["list"]).errors.contains { $0.contains("x") })
+        XCTAssertFalse(fixture.board.load().quotaDue)
+
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "x", "--force"]).code, 0)
+        XCTAssertFalse(fixture.run(["list"]).errors.contains { $0.contains("x") })
+        XCTAssertTrue(fixture.board.load().quotaDue)
+        fixture.usage.snapshots = nil
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["x"])
     }
 
     func testDecodeAndNameRules() throws {
@@ -708,6 +757,15 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertEqual(fixture.usage.calls.count, 3)
         XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob"])
 
+        // 等锁期间另一个进程把所有账号都查完了：这一次什么都不查，也不写 usage-status.json，轮次不再加（R2-03）。
+        let round = profile.usageStatus().round
+        let third = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
+        XCTAssertEqual(flock(third, LOCK_EX), 0)
+        releaseSoon(third, publishing: true)
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.count, 3)
+        XCTAssertEqual(profile.usageStatus().round, round + 1)
+
         // 结果写不下来时不能报成功，也不能拿上一次的结果顶替。
         try FileManager.default.removeItem(at: fixture.tool.usageStatusFile)
         try FileManager.default.createDirectory(
@@ -1247,6 +1305,7 @@ final class ScriptedUsage: UsageFetching {
 final class ScriptedRefresher: QuotaRefreshStarting {
     private let guarded = NSLock()
     private var counts = (started: 0, workers: 0, startedIfStale: 0, workersIfStale: 0)
+    private var seenRequests: [String] = []
 
     private func locked<T>(_ body: () -> T) -> T {
         guarded.lock()
@@ -1256,21 +1315,24 @@ final class ScriptedRefresher: QuotaRefreshStarting {
 
     var started: Int { locked { counts.started } }
     var workers: Int { locked { counts.workers } }
-    // 其中带 --if-stale 的次数。
+    // 其中带 --if-stale <编号> 的次数，以及带上的编号（按顺序）。
     var startedIfStale: Int { locked { counts.startedIfStale } }
     var workersIfStale: Int { locked { counts.workersIfStale } }
+    var requests: [String] { locked { seenRequests } }
 
-    func startDetached(onlyIfStale: Bool) {
+    func startDetached(request: String?) {
         locked {
             counts.started += 1
-            counts.startedIfStale += onlyIfStale ? 1 : 0
+            counts.startedIfStale += request == nil ? 0 : 1
+            seenRequests += request.map { [$0] } ?? []
         }
     }
 
-    func spawnWorker(onlyIfStale: Bool) {
+    func spawnWorker(request: String?) {
         locked {
             counts.workers += 1
-            counts.workersIfStale += onlyIfStale ? 1 : 0
+            counts.workersIfStale += request == nil ? 0 : 1
+            seenRequests += request.map { [$0] } ?? []
         }
     }
 }
