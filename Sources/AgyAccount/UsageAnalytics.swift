@@ -753,9 +753,7 @@ enum UsageAnalyticsEngine {
             else {
                 continue
             }
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let fetchedAt = (object?["fetched_at"] as? String).flatMap(parseTimestamp)
-            return (snapshot, fetchedAt.map { $0.timeIntervalSince1970 * 1000.0 })
+            return (snapshot, usageFetchedAt(data).map { $0.timeIntervalSince1970 * 1000.0 })
         }
         return (nil, nil)
     }

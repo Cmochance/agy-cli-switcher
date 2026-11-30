@@ -5,6 +5,8 @@ struct AccountLocations {
     var provider: AccountProvider
     var accountsDirectory: URL
     var quotaCache: URL
+    // agy 自己记下的当前登录的额度。只读，不删不改。Colab 没有。
+    var liveQuotaFile: URL?
     var colabSessionsFile: URL?
     var colabAttachedSessionsFile: URL?
     var colabSettingsFile: URL?
@@ -17,6 +19,9 @@ struct AccountLocations {
             base = home
                 .appendingPathComponent(".gemini", isDirectory: true)
                 .appendingPathComponent("antigravity-cli", isDirectory: true)
+            liveQuotaFile = base
+                .appendingPathComponent("cache", isDirectory: true)
+                .appendingPathComponent("quota_snapshot.json")
             colabSessionsFile = nil
             colabAttachedSessionsFile = nil
             colabSettingsFile = nil
@@ -24,6 +29,7 @@ struct AccountLocations {
             base = home
                 .appendingPathComponent(".config", isDirectory: true)
                 .appendingPathComponent("colab-cli", isDirectory: true)
+            liveQuotaFile = nil
             colabSessionsFile = base.appendingPathComponent("sessions.json")
             colabAttachedSessionsFile = base.appendingPathComponent("sessions.attached.json")
             colabSettingsFile = base.appendingPathComponent("settings.json")

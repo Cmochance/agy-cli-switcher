@@ -102,12 +102,12 @@ Click the icon in the menu bar to open the panel.
 - Click a row to switch to it. This is the same as `agy-cs switch <name>` (or `agy-cs colab switch <name>`): it only switches and does not start `agy`
 - Press a row and drag it up or down to change the order. This is the same as `agy-cs move <name> <position>`
 - When you save the current login under a name that already holds another account, the panel asks before replacing it
-- "Refresh quota" is the same as `agy-cs refresh quota`
+- "Refresh quota" is the same as `agy-cs refresh quota`. When the panel opens and the quota records are more than a minute old, it looks them up in the background by itself; a spinning arrow on the button means a lookup is running
 - "Add account…": Antigravity opens a terminal that runs `agy-cs switch add`. Colab signs in through the browser and finishes after you allow access; if the browser shows a code instead, paste it in the panel. Open the panel again afterwards to see the new account
 - In Antigravity mode, the top bar switches between **Accounts / Session / Stats**: **Session** shows the live context window breakdown, compaction badge, generation speed, 5-minute cache observation countdown, and subagent rollups; **Stats** shows request/token/API-reference cost sparklines, the 53-week heatmap, and the model health timeline across weekly quota or preset time ranges (closing the panel resets to **Accounts**)
 - The `…` at the end of a row renames or deletes it. The gear saves the current login, toggles blocking old Antigravity session write-backs, toggles showing live context & speed in the menu bar, changes the language, and quits
 - Right-clicking the menu bar icon also lets you quit
-- Opening the panel only reads the recorded results and the email of the current login in the keychain. It makes no request
+- Opening the panel reads the recorded results and the email of the current login in the keychain. When the records are more than a minute old, it starts a separate background lookup (the same as `agy-cs refresh quota`), at most once a minute. The closed panel makes no request
 
 ## Commands
 
@@ -147,6 +147,7 @@ Click the icon in the menu bar to open the panel.
 - A quota the account does not have is left out, with no placeholder. A free account usually shows only the 7-day quota
 - `Pro (non-paid)` means the plan is Pro but Google does not count it as a paid subscription. Such an account cannot use Gemini 4 models reserved for paid subscribers (Carbon, Neon, etc.)
 - `ls` only reads the recorded results and makes no request
+- While `agy` is in use, the current account's quota follows the numbers `agy` itself records on this Mac (about once a minute while it is working), without waiting for the next lookup. They are used only when they can be matched to the same account
 - `agy-cs refresh quota` asks for every account right away and lists the result
 - After a `switch`, `next`, or a new account, a separate background process does the lookup. The switch does not wait for it and is not affected by it; `ls` is usually up to date a few seconds later. If that background lookup missed an account, the next `ls` says so
 - The requests go to the endpoints `agy` itself uses. Google does not document them, and they may stop working after an `agy` update
@@ -158,6 +159,7 @@ Click the icon in the menu bar to open the panel.
 | `~/.agy-cs/` | Antigravity names, emails, the active record, the order, the language, `provider`, `block-writeback`/`guard.json`, `status-telemetry`, `account-timeline.json`, sanitized telemetry cache/90-day archive, and the plan and quota records. No login secrets. `add-account.command`, used by "Add account…", lives here too |
 | `~/.agy-cs/colab/` | Colab non-secret account records, order, CU usage cache, and locks |
 | `~/.gemini/antigravity-cli/accounts/` | `agy`'s own login copies |
+| `~/.gemini/antigravity-cli/cache/quota_snapshot.json` | The quota `agy` itself records for the current login. Only read, to show the current account's quota; never changed or deleted |
 | `~/.config/colab-cli/accounts/` | Colab saved login copies and per-account `sessions.json` / `sessions.attached.json` backups (`history/` and `colab.log` stay untouched) |
 | Generic password items in the login keychain | Antigravity uses service `gemini`, account `antigravity`; Colab uses service `google-colab-cli`, account `oauth_token`. A switch replaces only the matching item |
 

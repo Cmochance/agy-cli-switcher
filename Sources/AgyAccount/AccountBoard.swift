@@ -33,6 +33,10 @@ public struct BoardState {
     public var provider: AccountProvider = .antigravity
     public var blockOldWriteback: Bool = false
     public var statusTelemetry: Bool = false
+    // 最旧那条额度记录在读出来的那一刻查了多久。有账号还没有记录时按很久以前算，没有账号时是 nil。
+    public var quotaAge: TimeInterval? = nil
+    // 上一次额度查询在读出来的那一刻结束了多久，查没查到都算。没查过时是 nil。
+    public var quotaLookupAge: TimeInterval? = nil
 }
 
 public struct ActionOutcome {
@@ -80,7 +84,7 @@ public struct AccountBoard: @unchecked Sendable {
         let text = Localizer(language: profile.resolvedLanguage())
         let said = Lines()
         let commands = scoped.commands(text: text, stdout: said.add, stderr: said.add)
-        func state(_ rows: [AccountRow], failed: Bool) -> BoardState {
+        func state(_ rows: [AccountRow], failed: Bool, listed: AccountListing? = nil) -> BoardState {
             BoardState(
                 rows: rows,
                 notices: said.all,
@@ -89,23 +93,30 @@ public struct AccountBoard: @unchecked Sendable {
                 language: text.language.rawValue,
                 provider: provider,
                 blockOldWriteback: provider == .antigravity ? profile.blockOldWritebackEnabled() : false,
-                statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false
+                statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false,
+                quotaAge: listed?.quotaAge,
+                quotaLookupAge: listed?.lookupAge
             )
         }
         do {
             try profile.prepare()
             try commands.initializeIfNeeded()
-            let rows = try commands.listing()
+            let listed = try commands.accountListing()
             if let notice = commands.failedRefreshNotice() {
                 said.add(notice)
             }
-            return state(rows, failed: false)
+            return state(listed.rows, failed: false, listed: listed)
         } catch let error as AccountFailure {
             said.add(text.line(providerTextKey(error.key, provider: provider), argumentList: error.arguments))
         } catch {
             said.add(text.line(.operationFailed))
         }
         return state([], failed: true)
+    }
+
+    // 和切换之后一样另起进程执行 refresh quota，不等它查完；查到的结果写进记录，面板重读时带出来。
+    public func startQuotaRefresh(provider: AccountProvider) {
+        services.forProvider(provider).refresher.startDetached()
     }
 
     public func perform(_ arguments: [String]) -> ActionOutcome {

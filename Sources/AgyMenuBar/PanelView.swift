@@ -279,7 +279,19 @@ struct PanelView: View {
                 Button {
                     model.refresh()
                 } label: {
-                    Label(model.text(.panelRefresh), systemImage: "arrow.clockwise")
+                    Label {
+                        Text(model.text(.panelRefresh))
+                    } icon: {
+                        // 转圈时箭头留着占位，按钮不变宽窄，底栏不跟着动。
+                        Image(systemName: "arrow.clockwise")
+                            .opacity(model.refreshingQuota ? 0 : 1)
+                            .overlay {
+                                if model.refreshingQuota {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                            }
+                    }
                 }
                 .disabled(model.state.rows.isEmpty)
                 Button {

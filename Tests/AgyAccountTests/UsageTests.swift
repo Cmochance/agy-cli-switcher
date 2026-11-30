@@ -201,6 +201,56 @@ final class UsageTests: XCTestCase {
         XCTAssertNil(decodeUsage(Data("[]".utf8), email: "alice@example.com"))
     }
 
+    // agy 自己记下的额度里没有邮箱。只在比记录新、周额度没用满并且重置时间和记录里一样时才用，只换记录里有的几项。
+    func testLiveQuotaOnlyCoversTheAccountWhoseWeeklyWindowMatches() throws {
+        let live = try XCTUnwrap(parseLiveQuota(Data(liveQuotaJSON.utf8)))
+        let iso = ISO8601DateFormatter()
+        XCTAssertEqual(live.updatedAt, iso.date(from: "2026-11-30T12:05:25Z"))
+        XCTAssertEqual(live.buckets.map(\.id), ["3p-5h", "gemini-5h", "gemini-weekly"])
+        XCTAssertEqual(live.buckets[1], UsageBucket(id: "gemini-5h", remaining: 0.7968079, resetTime: "2026-11-30T16:39:50Z"))
+        XCTAssertNil(parseLiveQuota(Data("nope".utf8)))
+        XCTAssertNil(parseLiveQuota(Data(#"{"quota":{}}"#.utf8)))
+        XCTAssertNil(parseLiveQuota(Data(#"{"updated_at":"soon","quota":{}}"#.utf8)))
+
+        let record = UsageSnapshot(planID: "g1-pro-tier", planName: "", buckets: [
+            UsageBucket(id: "gemini-weekly", remaining: 0.2, resetTime: "2026-12-03T15:15:42Z"),
+            UsageBucket(id: "gemini-5h", remaining: 1, resetTime: "2026-11-30T16:39:26Z"),
+        ], modelsLocked: true, project: "project-1")
+        let fetched = iso.date(from: "2026-11-30T11:39:26Z")
+        var expected = record
+        expected.buckets = [
+            UsageBucket(id: "gemini-weekly", remaining: 0.1463807, resetTime: "2026-12-03T15:15:42Z"),
+            UsageBucket(id: "gemini-5h", remaining: 0.7968079, resetTime: "2026-11-30T16:39:50Z"),
+        ]
+        XCTAssertEqual(applyLiveQuota(live, to: record, fetchedAt: fetched), expected)
+
+        // 记录不比 agy 记下的旧，或者读不出记录是什么时候查的。
+        XCTAssertNil(applyLiveQuota(live, to: record, fetchedAt: live.updatedAt))
+        XCTAssertNil(applyLiveQuota(live, to: record, fetchedAt: nil))
+        // 另一个账号：周额度的重置时间对不上。切换之后旧会话写下的就是这种。
+        var other = record
+        other.buckets[0].resetTime = "2026-12-03T15:16:51Z"
+        XCTAssertNil(applyLiveQuota(live, to: other, fetchedAt: fetched))
+        // 周额度满额时重置时间跟着查询时间走，当不了凭据。
+        var full = record
+        full.buckets[0].remaining = 1
+        XCTAssertNil(applyLiveQuota(live, to: full, fetchedAt: fetched))
+        XCTAssertNil(applyLiveQuota(live, to: UsageSnapshot(planID: "", planName: "", buckets: [record.buckets[1]]), fetchedAt: fetched))
+        // 记录里没有的项不加上去：免费账号通常只有周额度。
+        let free = UsageSnapshot(planID: "free-tier", planName: "", buckets: [record.buckets[0]])
+        XCTAssertEqual(applyLiveQuota(live, to: free, fetchedAt: fetched)?.buckets, [expected.buckets[0]])
+    }
+
+    func testPanelLooksUpQuotaOnlyWhenTheRecordsAreOld() {
+        XCTAssertFalse(shouldRefreshQuota(age: nil, sinceLastStart: nil))
+        XCTAssertFalse(shouldRefreshQuota(age: 59, sinceLastStart: nil))
+        XCTAssertFalse(shouldRefreshQuota(age: -5, sinceLastStart: nil))
+        XCTAssertTrue(shouldRefreshQuota(age: quotaFreshness, sinceLastStart: nil))
+        XCTAssertTrue(shouldRefreshQuota(age: Date().timeIntervalSince(.distantPast), sinceLastStart: nil))
+        XCTAssertFalse(shouldRefreshQuota(age: 600, sinceLastStart: 59))
+        XCTAssertTrue(shouldRefreshQuota(age: 600, sinceLastStart: quotaFreshness))
+    }
+
     func testClientSecretsAreFoundInsideABinary() {
         let first = fakeSecret("a")
         let second = fakeSecret("b")
@@ -453,6 +503,15 @@ final class UsageTests: XCTestCase {
     private let planJSON = """
     {"currentTier":{"id":"free-tier","name":"Antigravity"},"cloudaicompanionProject":"project-1",\
     "paidTier":{"id":"g1-pro-tier","name":"Google AI Pro","availableCredits":[{"creditType":"GOOGLE_ONE_AI"}]}}
+    """
+
+    private let liveQuotaJSON = """
+    {"quota":{\
+    "3p-5h":{"remaining_fraction":1,"reset_in_seconds":0,"reset_time":"1970-01-01T00:00:00Z"},\
+    "broken":{"reset_time":"2026-12-01T00:00:00Z"},\
+    "gemini-5h":{"remaining_fraction":0.7968079,"reset_in_seconds":16464,"reset_time":"2026-11-30T16:39:50Z"},\
+    "gemini-weekly":{"remaining_fraction":0.1463807,"reset_in_seconds":270616,"reset_time":"2026-12-03T15:15:42Z"}},\
+    "updated_at":"2026-11-30T12:05:25.627157+00:00"}
     """
 
     private let summaryJSON = """

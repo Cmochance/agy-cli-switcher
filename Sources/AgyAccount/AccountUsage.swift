@@ -162,6 +162,53 @@ func decodeUsage(_ data: Data, email: String) -> UsageSnapshot? {
     )
 }
 
+// 记录是什么时候查的。读不出来时是 nil。
+func usageFetchedAt(_ data: Data) -> Date? {
+    let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    return (object?["fetched_at"] as? String).flatMap(parseTimestamp)
+}
+
+// agy 自己记下的当前登录的额度（~/.gemini/antigravity-cli/cache/quota_snapshot.json）。agy 用着的时候大约每分钟写一次，闲着时不写（实测）。
+struct LiveQuota: Equatable {
+    var updatedAt: Date
+    var buckets: [UsageBucket]
+}
+
+func parseLiveQuota(_ data: Data) -> LiveQuota? {
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let updatedAt = (object["updated_at"] as? String).flatMap(parseTimestamp),
+          let quota = object["quota"] as? [String: Any]
+    else {
+        return nil
+    }
+    let buckets = quota.keys.sorted().compactMap { id -> UsageBucket? in
+        guard let entry = quota[id] as? [String: Any],
+              let remaining = (entry["remaining_fraction"] as? NSNumber)?.doubleValue
+        else {
+            return nil
+        }
+        return UsageBucket(id: plain(id), remaining: min(1, max(0, remaining)), resetTime: plain(entry["reset_time"] as? String ?? ""))
+    }
+    return LiveQuota(updatedAt: updatedAt, buckets: buckets)
+}
+
+// 文件里没有邮箱，切换之后还开着的旧 agy 会话也会写它，所以只在它和这个账号的记录对得上时才用：
+// 比记录新，并且周额度没用满、重置时间和记录里的一样。没用满时每次查询的重置时间都不变；
+// 用满时重置时间跟着查询时间走，当不了凭据（实测）。只换记录里本来就有的几项，套餐和“非付费”仍按记录。
+func applyLiveQuota(_ live: LiveQuota, to record: UsageSnapshot, fetchedAt: Date?) -> UsageSnapshot? {
+    guard let fetchedAt, live.updatedAt > fetchedAt,
+          let weekly = record.buckets.first(where: { $0.id == "gemini-weekly" }), weekly.remaining < 1,
+          let reset = parseTimestamp(weekly.resetTime),
+          let liveWeekly = live.buckets.first(where: { $0.id == "gemini-weekly" }),
+          parseTimestamp(liveWeekly.resetTime) == reset
+    else {
+        return nil
+    }
+    var mixed = record
+    mixed.buckets = record.buckets.map { bucket in live.buckets.first { $0.id == bucket.id } ?? bucket }
+    return mixed
+}
+
 // g1-pro-tier 显示成 Pro，free-tier 显示成 Free。认不出来时用上游给的名字。
 func planLabel(id: String, name: String) -> String {
     let words = id.split(separator: "-").map(String.init)

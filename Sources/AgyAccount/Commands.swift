@@ -37,6 +37,15 @@ enum AccountCommandKind {
     case languageSet(String)
 }
 
+// list 和面板看到的账号，以及额度记录有多旧。面板用后两项决定打开时要不要查、查完没有。
+struct AccountListing {
+    var rows: [AccountRow]
+    // 最旧那条额度记录查了多久：有账号还没有记录时按很久以前算，没有账号时是 nil。
+    var quotaAge: TimeInterval?
+    // 上一次额度查询结束了多久，查没查到都算。没查过时是 nil。
+    var lookupAge: TimeInterval?
+}
+
 struct AccountCommands {
     var files: AccountFiles
     var profile: ToolProfile
@@ -742,11 +751,20 @@ struct AccountCommands {
 
     // 读 ~/.agy-cs/ 里的记录和钥匙串里的邮箱，不联网。list 和菜单栏面板都从这里取。
     func listing() throws -> [AccountRow] {
+        try accountListing().rows
+    }
+
+    // 当前账号那一行如果 agy 在本机记下了更新的额度，并且和这个账号的记录对得上，显示 agy 记下的；不写回记录。
+    func accountListing() throws -> AccountListing {
         let live = currentLogin()
         live.notices.forEach(stderr)
         let activeEmail = live.email
         let moment = parseTimestamp(profile.now()) ?? Date()
-        return try profile.names().compactMap { name in
+        let liveQuota = activeEmail.isEmpty
+            ? nil
+            : files.locations.liveQuotaFile.flatMap { try? Data(contentsOf: $0) }.flatMap(parseLiveQuota)
+        var checked: [Date] = []
+        let rows: [AccountRow] = try profile.names().compactMap { name in
             // 面板每两秒读一次，别的进程可能正在改名或删除：列出名字之后、读它之前，这条记录没了就跳过。
             let meta: LoginMeta
             do {
@@ -756,15 +774,29 @@ struct AccountCommands {
             {
                 return nil
             }
+            let isCurrent = !activeEmail.isEmpty && meta.email == activeEmail
+            let record = profile.readUsageRecord(name, email: meta.email)
+            checked.append(record?.fetchedAt ?? .distantPast)
+            var shown = record?.snapshot
+            if isCurrent, let record, let liveQuota,
+               let mixed = applyLiveQuota(liveQuota, to: record.snapshot, fetchedAt: record.fetchedAt)
+            {
+                shown = mixed
+            }
             return AccountRow(
                 name: name,
                 email: meta.email,
-                isCurrent: !activeEmail.isEmpty && meta.email == activeEmail,
-                usage: profile.readUsage(name, email: meta.email).map { snapshot in
+                isCurrent: isCurrent,
+                usage: shown.map { snapshot in
                     usageText(snapshot, now: moment, timeZone: .current) { text.line(.planUnpaid, $0) }
                 }
             )
         }
+        return AccountListing(
+            rows: rows,
+            quotaAge: checked.min().map { moment.timeIntervalSince($0) },
+            lookupAge: profile.usageFinishedAt().map { moment.timeIntervalSince($0) }
+        )
     }
 
     private func list() throws {

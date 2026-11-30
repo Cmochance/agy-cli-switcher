@@ -203,7 +203,14 @@ struct ToolProfile {
     }
 
     func readUsage(_ name: String, email: String) -> UsageSnapshot? {
-        (try? Data(contentsOf: locations.usageURL(name))).flatMap { decodeUsage($0, email: email) }
+        readUsageRecord(name, email: email)?.snapshot
+    }
+
+    func readUsageRecord(_ name: String, email: String) -> (snapshot: UsageSnapshot, fetchedAt: Date?)? {
+        guard let data = try? Data(contentsOf: locations.usageURL(name)), let snapshot = decodeUsage(data, email: email) else {
+            return nil
+        }
+        return (snapshot, usageFetchedAt(data))
     }
 
     func writeUsage(_ name: String, _ snapshot: UsageSnapshot, email: String) throws {
@@ -368,9 +375,16 @@ struct ToolProfile {
     }
 
     func failedUsage() -> [String] {
-        let object = (try? Data(contentsOf: locations.usageStatusFile))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        return object?["failed"] as? [String] ?? []
+        usageStatus()?["failed"] as? [String] ?? []
+    }
+
+    // 上一次额度查询（不论查没查到）是什么时候结束的。没查过时是 nil。
+    func usageFinishedAt() -> Date? {
+        (usageStatus()?["finished_at"] as? String).flatMap(parseTimestamp)
+    }
+
+    private func usageStatus() -> [String: Any]? {
+        (try? Data(contentsOf: locations.usageStatusFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
     }
 
     func moveUsage(from source: String, to target: String) {

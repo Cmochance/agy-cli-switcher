@@ -6,6 +6,18 @@ protocol QuotaRefreshStarting {
     func spawnWorker()
 }
 
+// 额度记录查过不到这么久就算新的。面板自动启动查询也至少隔这么久，上一次没查到也一样，免得断网时每次打开都发请求。
+public let quotaFreshness: TimeInterval = 60
+
+// 面板打开时要不要在后台查一次额度。age 是最旧那条记录查了多久，有账号还没有记录时按很久以前算，没有账号时是 nil；
+// sinceLastStart 是面板上一次自动启动查询过了多久，没启动过是 nil。
+public func shouldRefreshQuota(age: TimeInterval?, sinceLastStart: TimeInterval?) -> Bool {
+    guard let age, age >= quotaFreshness else {
+        return false
+    }
+    return sinceLastStart.map { $0 >= quotaFreshness } ?? true
+}
+
 // 切换完成后另起一个进程去查额度。切换不等查询结束，也不受它的结果影响。
 // startDetached 启动一个只负责转手的进程并等它退出；真正查询的进程由它启动，
 // 自成一个会话，标准输入输出都接到 /dev/null，不再有父进程。

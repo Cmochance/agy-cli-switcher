@@ -60,6 +60,8 @@ final class PanelModel: ObservableObject {
     @Published var hoveredHeatmapCell: HeatmapCell?
     @Published private(set) var loadingSession = false
     @Published private(set) var loadingStats = false
+    // 打开面板时在后台启动的那次额度查询还没查完。“刷新额度”按钮转圈，但照样能点。
+    @Published private(set) var refreshingQuota = false
     var onKeepsOpenChanged: ((Bool) -> Void)?
     var onStatusTelemetryChanged: (() -> Void)?
 
@@ -88,6 +90,10 @@ final class PanelModel: ObservableObject {
     private let pasteboard: () -> (changeCount: Int, string: String?)
     private var clipboardTimer: Timer?
     private var clipboardChange = 0
+    // 每种账号上一次自动启动额度查询的时间，用来限流。
+    private var quotaStarts: [AccountProvider: Date] = [:]
+    // 查询本身最多 10 秒，加上起进程的时间。过了这么久还没看到它结束，就不再转圈。
+    private let quotaRefreshWait: TimeInterval = 15
 
     // shown 说面板现在是不是开着。
     init(
@@ -181,6 +187,7 @@ final class PanelModel: ObservableObject {
                 self.busy = nil
                 self.state = fresh
                 self.lastStatsLoadedAt = nil
+                self.followQuota(fresh, starting: true)
                 self.onStatusTelemetryChanged?()
             }
         }
@@ -263,8 +270,9 @@ final class PanelModel: ObservableObject {
     }
 
     // 面板打开期间每两秒重读一次记录：切换之后的额度查询在另一个进程里，查完才写进来。
+    // 打开时额度记录过时就在后台查一次，见 followQuota。
     func panelOpened() {
-        reload()
+        reload(checkingQuota: true)
         if provider == .antigravity && tab == .session {
             startCacheCountdown()
             reloadSession(force: false)
@@ -450,6 +458,7 @@ final class PanelModel: ObservableObject {
                 self.busy = nil
                 self.state = fresh
                 self.lastStatsLoadedAt = nil
+                self.followQuota(fresh, starting: false)
                 if let again = retry(outcome) {
                     self.messages = []
                     self.failed = false
@@ -591,7 +600,7 @@ final class PanelModel: ObservableObject {
         cacheCountdownTimer = nil
     }
 
-    private func reload() {
+    private func reload(checkingQuota: Bool = false) {
         guard busy == nil else {
             return
         }
@@ -600,11 +609,39 @@ final class PanelModel: ObservableObject {
         work.async {
             let fresh = board.load(provider: currentProvider)
             DispatchQueue.main.async {
-                guard self.busy == nil, self.provider == currentProvider, self.differs(fresh) else {
+                guard self.busy == nil, self.provider == currentProvider else {
                     return
                 }
-                self.state = fresh
+                if self.differs(fresh) {
+                    self.state = fresh
+                }
+                self.followQuota(fresh, starting: checkingQuota)
             }
+        }
+    }
+
+    // starting 为真（面板刚打开、刚换了账号类型）并且额度记录过时，就和切换之后一样另起进程查一次，不占着面板。
+    // 60 秒内自动启动过就不再启动，上一次没查到也一样。查询期间转圈：看到有一次查询在启动之后结束了
+    // （usage-status.json 的 finished_at，查没查到都会写），或者等过了时限，就停。不看记录变没变新：总是查不到的账号会让它一直转。
+    private func followQuota(_ fresh: BoardState, starting: Bool) {
+        let now = Date()
+        let since = quotaStarts[fresh.provider].map { now.timeIntervalSince($0) }
+        if starting, busy == nil, !loggingIn, shouldRefreshQuota(age: fresh.quotaAge, sinceLastStart: since) {
+            quotaStarts[fresh.provider] = now
+            refreshingQuota = true
+            let board = board
+            let target = fresh.provider
+            work.async {
+                board.startQuotaRefresh(provider: target)
+            }
+            return
+        }
+        guard refreshingQuota else {
+            return
+        }
+        let finished = since.flatMap { since in fresh.quotaLookupAge.map { $0 < since } } ?? false
+        if finished || (since ?? .infinity) >= quotaRefreshWait {
+            refreshingQuota = false
         }
     }
 

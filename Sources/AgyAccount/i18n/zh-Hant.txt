@@ -35,8 +35,8 @@ help、-h、--help 都顯示這份說明。
 首次安裝且還沒有帳號記錄時，會讀取一次鑰匙圈，用電子郵件 @ 前面的字元保存目前登入。
 之後 current、list、rm、rename、move、language、help 只讀 ~/.agy-cs/ 裡的非密鑰記錄。
 save、switch、next，以及上面這次初始化，才會讀取鑰匙圈。密鑰副本仍在 ~/.gemini/antigravity-cli/accounts/。
-switch、next 和新增帳號成功之後，會另起一個背景行程連網查詢每個帳號的方案和額度，記在 ~/.agy-cs/usage/。切換不等它，也不受它影響。
-list 只顯示這些記錄，不連網；過了重置時間的額度按 100% 顯示。refresh quota 立刻查一次，不讀鑰匙圈。
+switch、next 和新增帳號成功之後，會另起一個背景行程連網查詢每個帳號的方案和額度，記在 ~/.agy-cs/usage/。切換不等它，也不受它影響。選單列面板打開時記錄超過 1 分鐘沒更新，也會這樣查一次。
+list 只顯示這些記錄，不連網；過了重置時間的額度按 100% 顯示。目前帳號如果 agy 在本機記下了更新的額度，顯示 agy 記下的。refresh quota 立刻查一次，不讀鑰匙圈。
 不帶名字的 switch 和 switch add 才會在目前終端機啟動 agy。新增帳號會先保住目前登入，再開啟 agy；沒有換成新電子郵件就退出時，會恢復原來的登入。
 加上 colab 前綴可切換 google-colab-cli 帳號（例如 agy-cs colab ls、agy-cs colab switch <名字>、agy-cs colab refresh quota），使用相同的子指令；密鑰副本放在 ~/.config/colab-cli/accounts/，非密鑰記錄與額度快取放在 ~/.agy-cs/colab/。colab switch add 會打開瀏覽器登入，允許後自動完成，不打開終端機。
 
