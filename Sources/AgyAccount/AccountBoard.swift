@@ -33,6 +33,10 @@ public struct BoardState {
     public var provider: AccountProvider = .antigravity
     public var blockOldWriteback: Bool = false
     public var statusTelemetry: Bool = false
+    // 读出来的那一刻有没有账号该查额度（quotaLookupTargets 不为空）。面板打开时用它决定要不要在后台查。
+    public var quotaDue: Bool = false
+    // 面板自动启动的查询最后一次记下的编号（usage-status.json 的 last_request）。面板看到自己的编号就知道那一次结束了。
+    public var quotaReceipt: String? = nil
 }
 
 public struct ActionOutcome {
@@ -80,7 +84,9 @@ public struct AccountBoard: @unchecked Sendable {
         let text = Localizer(language: profile.resolvedLanguage())
         let said = Lines()
         let commands = scoped.commands(text: text, stdout: said.add, stderr: said.add)
-        func state(_ rows: [AccountRow], failed: Bool) -> BoardState {
+        // 先于名单和“没查到”的提示读：面板看到自己的编号时，这一次读到的记录和提示一定不比那一次旧。
+        let receipt = quotaReceipt(provider: provider)
+        func state(_ rows: [AccountRow], failed: Bool, listed: AccountListing? = nil) -> BoardState {
             BoardState(
                 rows: rows,
                 notices: said.all,
@@ -89,23 +95,36 @@ public struct AccountBoard: @unchecked Sendable {
                 language: text.language.rawValue,
                 provider: provider,
                 blockOldWriteback: provider == .antigravity ? profile.blockOldWritebackEnabled() : false,
-                statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false
+                statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false,
+                quotaDue: listed?.quotaDue ?? false,
+                quotaReceipt: receipt
             )
         }
         do {
             try profile.prepare()
             try commands.initializeIfNeeded()
-            let rows = try commands.listing()
+            let listed = try commands.accountListing()
             if let notice = commands.failedRefreshNotice() {
                 said.add(notice)
             }
-            return state(rows, failed: false)
+            return state(listed.rows, failed: false, listed: listed)
         } catch let error as AccountFailure {
             said.add(text.line(providerTextKey(error.key, provider: provider), argumentList: error.arguments))
         } catch {
             said.add(text.line(.operationFailed))
         }
         return state([], failed: true)
+    }
+
+    // 和切换之后一样另起进程执行 refresh quota --if-stale <request>，不等它查完；查到的结果写进记录，面板重读时带出来。
+    // 查询进程拿到锁之后按同一条规则再算要查谁，这期间别的查询已经查过的就不再查。
+    public func startQuotaRefresh(provider: AccountProvider, request: String) {
+        services.forProvider(provider).refresher.startDetached(request: request)
+    }
+
+    // 面板自动启动的查询最后一次记下的编号。只读 usage-status.json，不读钥匙串。
+    public func quotaReceipt(provider: AccountProvider) -> String? {
+        services.forProvider(provider).profile.usageStatus().lastRequest
     }
 
     public func perform(_ arguments: [String]) -> ActionOutcome {

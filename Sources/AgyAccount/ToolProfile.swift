@@ -71,6 +71,21 @@ struct ToolLocations {
     }
 }
 
+// 下一轮的编号。文件里的值不正常（负数、已经到了 Int.max）时从 1 重新数，不做会溢出的加法。
+func nextRound(after round: Int) -> Int {
+    (0 ..< Int.max).contains(round) ? round + 1 : 1
+}
+
+struct UsageStatus {
+    var round: Int
+    var finishedAt: Date?
+    var failed: [FailedLookup]
+    // 面板自动启动的那一次查询（refresh quota --if-stale <编号>）结束时记下的编号。
+    var lastRequest: String?
+    // 写下这一轮的查询真的查过（或者照前一轮的结果算过）的账号，查到没查到都算。等锁的查询只照这些账号的结果算。
+    var checked: [CheckedAccount] = []
+}
+
 struct ToolProfile {
     var home: URL
     var now: () -> String
@@ -203,7 +218,14 @@ struct ToolProfile {
     }
 
     func readUsage(_ name: String, email: String) -> UsageSnapshot? {
-        (try? Data(contentsOf: locations.usageURL(name))).flatMap { decodeUsage($0, email: email) }
+        readUsageRecord(name, email: email)?.snapshot
+    }
+
+    func readUsageRecord(_ name: String, email: String) -> (snapshot: UsageSnapshot, fetchedAt: Date?)? {
+        guard let data = try? Data(contentsOf: locations.usageURL(name)), let snapshot = decodeUsage(data, email: email) else {
+            return nil
+        }
+        return (snapshot, usageFetchedAt(data))
     }
 
     func writeUsage(_ name: String, _ snapshot: UsageSnapshot, email: String) throws {
@@ -211,28 +233,22 @@ struct ToolProfile {
     }
 
     // 同一时间只让一个进程查询并写额度记录。进程结束时锁自动释放。
-    // 锁被占着时最多等 wait 秒，等不到返回 nil。waited 表示等过别的进程。
-    func lockUsage(wait: TimeInterval) -> (descriptor: Int32, waited: Bool)? {
-        try? ensureRoot()
-        let descriptor = open(locations.usageLockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        let deadline = DispatchTime.now() + wait
-        var waited = false
-        while descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK || errno == EINTR {
-            guard DispatchTime.now() < deadline else {
-                close(descriptor)
-                return nil
-            }
-            waited = true
-            usleep(100_000)
-        }
-        return (descriptor, waited)
+    // 锁被占着时最多等 wait 秒，等不到返回 nil。锁文件打不开、加锁出错也返回 nil：不在没锁的情况下查。
+    // 等锁期间别的进程有没有查完，看 usage-status.json 的轮次，不看等没等过。
+    func lockUsage(wait: TimeInterval) -> Int32? {
+        lock(locations.usageLockFile, wait: wait, pause: 100_000)
     }
 
     // 同一时间只让一个进程改账号（保存、切换、删除、改名、排序、新增）。进程结束时锁自动放开。
     // 带 O_CLOEXEC，不传给之后启动的 agy 和查额度的进程。锁被占着时最多等 wait 秒，等不到返回 nil。
     func lockState(wait: TimeInterval) -> Int32? {
+        lock(locations.stateLockFile, wait: wait, pause: 50_000)
+    }
+
+    // 只有 flock 成功才返回描述符。被别人占着（EWOULDBLOCK）或被信号打断（EINTR）时在时限内重试；别的错误和超时都关掉返回 nil。
+    private func lock(_ url: URL, wait: TimeInterval, pause: useconds_t) -> Int32? {
         try? ensureRoot()
-        let descriptor = open(locations.stateLockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             return nil
         }
@@ -242,7 +258,7 @@ struct ToolProfile {
                 close(descriptor)
                 return nil
             }
-            usleep(50_000)
+            usleep(pause)
         }
         return descriptor
     }
@@ -361,16 +377,52 @@ struct ToolProfile {
         return descriptor
     }
 
-    func writeUsageStatus(failed: [String]) throws {
-        let object: [String: Any] = ["finished_at": now(), "failed": failed]
+    // 只在拿着 usage.lock 时写。newRound：这一次真的查过（联网或者读保存的副本失败），round 换成下一轮、finished_at 换成现在；
+    // 后来的查询靠 round 变没变分辨“等锁期间有没有一轮查完”，不比较时间。只是记下面板的编号时两个都不动。
+    // failed 里每一项带着邮箱和没查到的时间；另外照旧写一份只有名字的 failed，给旧版本看。
+    // request 是 nil 时保留上一次记下的面板编号，免得面板还没看到就被手动查询盖掉。
+    // checked 是这一轮查过的账号，写进 round_accounts；只记下编号时沿用上一轮的。
+    func writeUsageStatus(failed: [FailedLookup], checked: [CheckedAccount] = [], request: String? = nil, newRound: Bool = true) throws {
+        let previous = usageStatus()
+        let stamp = ISO8601DateFormatter()
+        var object: [String: Any] = [
+            "round": newRound ? nextRound(after: previous.round) : previous.round,
+            "failed": Array(Set(failed.map(\.name))).sorted(),
+            "failed_accounts": failed.map { entry -> [String: Any] in
+                var item: [String: Any] = ["name": entry.name]
+                item["email"] = entry.email
+                item["at"] = entry.at.map(stamp.string(from:))
+                return item
+            },
+        ]
+        object["round_accounts"] = (newRound ? checked : previous.checked).map { ["name": $0.name, "email": $0.email] }
+        object["finished_at"] = newRound ? now() : previous.finishedAt.map(stamp.string(from:))
+        object["last_request"] = request ?? previous.lastRequest
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try AtomicFile.write(locations.usageStatusFile, String(decoding: data, as: UTF8.self) + "\n")
     }
 
-    func failedUsage() -> [String] {
+    // 上一次额度查询的结果：第几轮、什么时候结束、哪些账号没查到。没查过时 round 是 0。
+    func usageStatus() -> UsageStatus {
         let object = (try? Data(contentsOf: locations.usageStatusFile))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        return object?["failed"] as? [String] ?? []
+        let accounts = (object?["failed_accounts"] as? [[String: Any]])?.compactMap { item -> FailedLookup? in
+            (item["name"] as? String).map { name in
+                FailedLookup(name: name, email: item["email"] as? String, at: (item["at"] as? String).flatMap(parseTimestamp))
+            }
+        }
+        return UsageStatus(
+            round: object?["round"] as? Int ?? 0,
+            finishedAt: (object?["finished_at"] as? String).flatMap(parseTimestamp),
+            failed: accounts ?? (object?["failed"] as? [String] ?? []).map { FailedLookup(name: $0) },
+            lastRequest: object?["last_request"] as? String,
+            checked: (object?["round_accounts"] as? [[String: String]] ?? []).compactMap { item in
+                guard let name = item["name"], let email = item["email"] else {
+                    return nil
+                }
+                return CheckedAccount(name: name, email: email)
+            }
+        )
     }
 
     func moveUsage(from source: String, to target: String) {

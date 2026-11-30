@@ -102,12 +102,12 @@ export PATH="$HOME/.local/bin:$PATH"
 - 点一行就切换过去，和 `agy-cs switch <名字>`（或 `agy-cs colab switch <名字>`）一样，只切换，不启动 `agy`
 - 按住一行上下拖可以调整顺序，和 `agy-cs move <名字> <位置>` 一样
 - 保存当前登录时，名字下面已经存着别的账号的话，会先问要不要替换
-- “刷新额度”和 `agy-cs refresh quota` 一样
+- “刷新额度”和 `agy-cs refresh quota` 一样。打开面板时额度记录超过 1 分钟没更新，会自动在后台查一次，按钮上的箭头转圈表示正在查
 - “新增账号…”：Antigravity 打开终端执行 `agy-cs switch add`。Colab 在浏览器里登录，允许后自动完成；浏览器改成显示授权码时，在面板里粘贴。登录完再点开面板就能看到新账号
 - Antigravity 模式下顶栏提供 **账号 / 会话 / 统计** 三个页签：`会话` 展示当前或选定本地会话的上下文窗口拆解、压缩状态、生成速度、`5` 分钟缓存观察倒计时与子智能体汇总；`统计` 展示本轮周限额周期或其他时间范围内的请求/Token/API 参考费用折线、53 周热力图和模型健康时间线（关闭面板后自动回到 `账号` 页）
 - 每行右边的 `…` 里可以改名、删除。齿轮里可以保存当前登录、切换 Antigravity 禁止旧会话回写登录开关、切换菜单栏显示上下文与速度（在图标旁实时显示占用率与 `tok/s`）、换语言、退出
 - 右键点菜单栏图标也可以退出
-- 打开面板只读记下来的结果和钥匙串里当前登录的邮箱，不联网
+- 打开面板读记下来的结果和钥匙串里当前登录的邮箱。记录超过 1 分钟没更新时，另起后台进程查一次（和 `agy-cs refresh quota` 一样），1 分钟内不重复查；面板关着时不联网
 
 ## 命令
 
@@ -147,6 +147,7 @@ export PATH="$HOME/.local/bin:$PATH"
 - 账号没有的额度不显示，也不留空位。免费账号通常只显示 7 日额度
 - `Pro（非付费）` 表示套餐是 Pro，但 Google 没有把它算作付费订阅，用不了付费订阅才开放的 Gemini 4 模型（Carbon、Neon 等）
 - `ls` 只读记下来的结果，不联网
+- 当前账号正在用 `agy` 时，额度跟着 `agy` 自己在本机记下的数字走（用着的时候大约每分钟更新一次），不用等下一次查询。只在能确认是同一个账号时才用它
 - `agy-cs refresh quota` 立刻把所有账号查一遍并列出来
 - `switch`、`next` 和新增账号成功之后，会另起一个后台进程去查。切换不等它，也不受它影响；通常几秒后 `ls` 就是新的。后台那次有账号没查到时，下一次 `ls` 会提示
 - 查询用的是 `agy` 自己使用的接口。Google 没有公开这些接口，`agy` 升级后可能失效
@@ -158,6 +159,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `~/.agy-cs/` | Antigravity 的名字、邮箱、顺序、语言、provider 选择、`block-writeback`/`guard.json`、`status-telemetry`、`account-timeline.json`、脱敏遥测缓存与 90 天历史归档，以及套餐和额度记录。不含登录密钥。“新增账号…”用的 `add-account.command` 也在这里 |
 | `~/.agy-cs/colab/` | Colab 的非密钥账号记录、排序、CU 额度缓存和锁 |
 | `~/.gemini/antigravity-cli/accounts/` | `agy` 自己的登录副本 |
+| `~/.gemini/antigravity-cli/cache/quota_snapshot.json` | `agy` 自己记下的当前登录的额度。只读，用来显示当前账号的额度，不改也不删 |
 | `~/.config/colab-cli/accounts/` | Colab 账号副本与按账号隔离的 `sessions.json` / `sessions.attached.json` 备份（`history/` 和 `colab.log` 保持不动） |
 | 钥匙串里的 generic password | Antigravity 为 service `gemini` / account `antigravity`；Colab 为 service `google-colab-cli` / account `oauth_token`。切换时只替换对应条目 |
 

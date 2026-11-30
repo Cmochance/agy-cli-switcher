@@ -50,6 +50,32 @@ final class CatalogTests: XCTestCase {
                 XCTAssertTrue(help.contains(token), "\(language.rawValue) help missing \(token)")
             }
         }
+
+        // refresh quota 开始前和列出结果时各读一次钥匙串（测试里实测读两次），help 不能说它不读。
+        let refreshReadsKeychain: [AppLanguage: String] = [
+            .simplifiedChinese: "开始前和列出结果时各读一次钥匙串",
+            .traditionalChinese: "開始前和列出結果時各讀一次鑰匙圈",
+            .english: "reads the keychain once before",
+            .japanese: "結果の表示時にキーチェーンを一度ずつ読みます",
+        ]
+        for (language, phrase) in refreshReadsKeychain {
+            let help = try XCTUnwrap(byLanguage[language]?.values["help"])
+            XCTAssertTrue(help.contains(phrase), "\(language.rawValue) help: refresh quota and the keychain")
+        }
+
+        // current 和不带旧名字的 rename 要读钥匙串找当前账号；list 只在遇到没见过的 Colab 登录时联网查邮箱。
+        let precise: [AppLanguage: [String]] = [
+            .simplifiedChinese: ["读一次钥匙串确认当前账号", "不带旧名字的 rename", "会联网查一次它的邮箱", "显示当前登录的邮箱，读一次钥匙串"],
+            .traditionalChinese: ["讀一次鑰匙圈確認目前帳號", "不帶舊名字的 rename", "會連網查一次它的電子郵件", "顯示目前登入的電子郵件，讀一次鑰匙圈"],
+            .english: ["Reads the keychain once to find it", "rename without an old name", "ask Google once for that login's email", "Show the signed-in email. Reads the keychain once"],
+            .japanese: ["キーチェーンを一度読みます", "古い名前を付けない rename", "そのメールアドレスを一度 Google に問い合わせます", "ログイン中のメールアドレスを表示します。キーチェーンを一度読みます"],
+        ]
+        for (language, phrases) in precise {
+            let help = try XCTUnwrap(byLanguage[language]?.values["help"])
+            for phrase in phrases {
+                XCTAssertTrue(help.contains(phrase), "\(language.rawValue) help missing \(phrase)")
+            }
+        }
     }
 
     func testKnownSimplifiedLines() {

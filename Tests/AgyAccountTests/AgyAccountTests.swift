@@ -3,6 +3,136 @@ import XCTest
 @testable import AgyAccount
 
 final class AgyAccountTests: XCTestCase {
+    // usage.lock 拿不到时不查：路径被一个目录占着，open 就失败。不联网，也不写记录和 usage-status.json。
+    func testQuotaLookupNeverRunsWithoutTheUsageLock() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        try FileManager.default.createDirectory(at: fixture.tool.usageLockFile, withIntermediateDirectories: true)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
+        XCTAssertTrue(fixture.usage.calls.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageStatusFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.tool.usageURL("alice").path))
+    }
+
+    // 面板自动启动的那一次带 --if-stale <编号>：拿到锁之后再算要查谁，只查这些（R2-01）；
+    // 一个都不用查时只记下编号，不加轮次、不动没查到的结果。手动的照样全查。
+    func testIfStaleLookupQueriesOnlyAccountsStillDue() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--detach", "--if-stale", "req-0"]).code, 0)
+        XCTAssertEqual(fixture.refresher.workersIfStale, 1)
+        XCTAssertEqual(fixture.refresher.requests, ["req-0"])
+        for wrong in [
+            ["refresh", "quota", "--if-stale"],
+            ["refresh", "quota", "--if-stale", "--detach"],
+            ["refresh", "quota", "--if-stale", "../x"],
+            ["refresh", "quota", "--if-stale", "req", "more"],
+            ["refresh", "quota", "--detach", "--if-stale"],
+        ] {
+            XCTAssertEqual(fixture.run(wrong).code, 2, "\(wrong)")
+        }
+        let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: ["zh-Hans"])
+
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls, [["alice"]])
+        XCTAssertEqual(profile.usageStatus().round, 1)
+        XCTAssertEqual(profile.usageStatus().lastRequest, "req-1")
+
+        let before = profile.usageStatus()
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-2"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.count, 1)
+        XCTAssertEqual(profile.usageStatus().round, before.round)
+        XCTAssertEqual(profile.usageStatus().finishedAt, before.finishedAt)
+        XCTAssertEqual(profile.usageStatus().lastRequest, "req-2")
+
+        // 后来存的 bob 要查；alice 刚查过不再查。
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-3"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["bob"])
+        XCTAssertEqual(profile.usageStatus().round, 2)
+
+        // alice 30 秒前没查到：不重试，也不把她没查到的时间续上；后来存的 carol 照查。
+        try FileManager.default.removeItem(at: fixture.tool.usageURL("alice"))
+        let thirtySecondsAgo = try XCTUnwrap(parseTimestamp("2025-12-31T23:59:30Z"))
+        let aliceFailed = FailedLookup(name: "alice", email: "alice@example.com", at: thirtySecondsAgo)
+        try profile.writeUsageStatus(failed: [aliceFailed])
+        fixture.keychain.blob = makeBlob(email: "carol@example.com", refresh: "c")
+        XCTAssertEqual(fixture.run(["save", "carol"]).code, 0)
+        XCTAssertNotEqual(fixture.run(["refresh", "quota", "--if-stale", "req-4"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["carol"])
+        XCTAssertEqual(profile.usageStatus().failed, [aliceFailed])
+        XCTAssertTrue(fixture.run(["list"]).errors.contains { $0.contains("alice") })
+
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob", "carol"])
+        XCTAssertEqual(profile.usageStatus().failed, [])
+    }
+
+    // 名字后来存成了另一个邮箱：前一个邮箱没查到的结果不算它的（R2-02）。面板自动启动的那次照查它，也不再提示它没查到。
+    func testAFailureBelongsToTheAccountNotJustTheName() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "x"]).code, 0)
+        fixture.usage.snapshots = [:]
+        XCTAssertNotEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertTrue(fixture.run(["list"]).errors.contains { $0.contains("x") })
+        XCTAssertFalse(fixture.board.load().quotaDue)
+
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "x", "--force"]).code, 0)
+        XCTAssertFalse(fixture.run(["list"]).errors.contains { $0.contains("x") })
+        XCTAssertTrue(fixture.board.load().quotaDue)
+        fixture.usage.snapshots = nil
+        XCTAssertEqual(fixture.run(["refresh", "quota", "--if-stale", "req-1"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["x"])
+    }
+
+    // 手动刷新等锁期间，面板自动启动的那次只查了 bob：手动刷新照它的结果算的只有 bob，
+    // alice 哪怕已经有一条旧记录、或者更早没查到过，也要照查（PR #24 的审查意见）。
+    func testWaitingRefreshReusesOnlyAccountsTheOtherRoundChecked() throws {
+        let fixture = try Fixture(blob: makeBlob(email: "alice@example.com", refresh: "a"))
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        fixture.keychain.blob = makeBlob(email: "bob@example.com", refresh: "b")
+        XCTAssertEqual(fixture.run(["save", "bob"]).code, 0)
+        let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: [])
+        let earlier = ToolProfile(home: fixture.home, now: { "2025-12-31T23:59:02Z" }, preferredLanguages: [])
+        let bob = CheckedAccount(name: "bob", email: "bob@example.com")
+        let empty = UsageSnapshot(planID: "", planName: "", buckets: [])
+        func whileTheOtherRoundRuns(publish: @escaping () throws -> Void) -> Int32 {
+            let held = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
+            XCTAssertEqual(flock(held, LOCK_EX), 0)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                try? publish()
+                flock(held, LOCK_UN)
+                close(held)
+            }
+            return fixture.run(["refresh", "quota"]).code
+        }
+
+        // alice 的记录是 58 秒前查的，bob 还没有记录；自动的那次只查了 bob。
+        try earlier.writeUsage("alice", empty, email: "alice@example.com")
+        XCTAssertEqual(whileTheOtherRoundRuns {
+            try profile.writeUsage("bob", empty, email: "bob@example.com")
+            try profile.writeUsageStatus(failed: [], checked: [bob])
+        }, 0)
+        XCTAssertEqual(fixture.usage.calls, [["alice"]])
+        XCTAssertEqual(Set(profile.usageStatus().checked), [bob, CheckedAccount(name: "alice", email: "alice@example.com")])
+
+        // alice 更早没查到过，自动的那次只查了 bob，把 alice 没查到的结果原样留着：手动刷新照查 alice。
+        try FileManager.default.removeItem(at: fixture.tool.usageURL("alice"))
+        let aliceFailed = FailedLookup(name: "alice", email: "alice@example.com", at: parseTimestamp("2025-12-31T23:59:50Z"))
+        XCTAssertEqual(whileTheOtherRoundRuns {
+            try profile.writeUsageStatus(failed: [aliceFailed], checked: [bob])
+        }, 0)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice"])
+        XCTAssertEqual(profile.usageStatus().failed, [])
+    }
+
     func testDecodeAndNameRules() throws {
         let blob = makeBlob(email: "a@b.c", refresh: "r1", expiry: "2026-01-01T00:00:00Z")
         let meta = try decodeLogin(blob, source: .keychain)
@@ -637,18 +767,23 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertEqual(fixture.usage.calls.count, 1)
         XCTAssertEqual(try String(contentsOf: fixture.tool.usageStatusFile, encoding: .utf8), status)
 
-        // 另一个进程查完了 bob。它开始之后才存进来的 alice 要补查，bob 不再查一遍。
+        // 等锁期间另一个进程查完了 bob（轮次变了）。它开始之后才存进来的 alice 要补查，bob 不再查一遍。
         fixture.usage.budget = 5
         let profile = ToolProfile(home: fixture.home, now: { "2026-01-01T00:00:00Z" }, preferredLanguages: [])
-        try profile.writeUsageStatus(failed: [])
         try fixture.writeLegacyRecord(name: "alice", blob: alice)
-        func releaseSoon(_ descriptor: Int32) {
+        let bobChecked = CheckedAccount(name: "bob", email: "bob@example.com")
+        let aliceChecked = CheckedAccount(name: "alice", email: "alice@example.com")
+        // publishing：持锁的那个进程查完时记下它查过的账号；nil 表示它没写完就没了。
+        func releaseSoon(_ descriptor: Int32, publishing: [CheckedAccount]?) {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                if let publishing {
+                    try? profile.writeUsageStatus(failed: [], checked: publishing)
+                }
                 flock(descriptor, LOCK_UN)
                 close(descriptor)
             }
         }
-        releaseSoon(held)
+        releaseSoon(held, publishing: [bobChecked])
         let started = Date()
         let waited = fixture.run(["refresh", "quota"])
         XCTAssertEqual(waited.code, 0)
@@ -659,11 +794,22 @@ final class AgyAccountTests: XCTestCase {
         XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.2)
         XCTAssertLessThan(try XCTUnwrap(fixture.usage.allowed.last), 4.9)
 
+        // 持锁的进程没写完就没了（轮次没变）：不拿上一次的结果顶替，照常全部查一遍。
         let again = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
         XCTAssertEqual(flock(again, LOCK_EX), 0)
-        releaseSoon(again)
+        releaseSoon(again, publishing: nil)
         XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
-        XCTAssertEqual(fixture.usage.calls.count, 2)
+        XCTAssertEqual(fixture.usage.calls.count, 3)
+        XCTAssertEqual(fixture.usage.calls.last, ["alice", "bob"])
+
+        // 等锁期间另一个进程把所有账号都查完了：这一次什么都不查，也不写 usage-status.json，轮次不再加（R2-03）。
+        let round = profile.usageStatus().round
+        let third = open(fixture.tool.usageLockFile.path, O_CREAT | O_RDWR, 0o600)
+        XCTAssertEqual(flock(third, LOCK_EX), 0)
+        releaseSoon(third, publishing: [aliceChecked, bobChecked])
+        XCTAssertEqual(fixture.run(["refresh", "quota"]).code, 0)
+        XCTAssertEqual(fixture.usage.calls.count, 3)
+        XCTAssertEqual(profile.usageStatus().round, round + 1)
 
         // 结果写不下来时不能报成功，也不能拿上一次的结果顶替。
         try FileManager.default.removeItem(at: fixture.tool.usageStatusFile)
@@ -1000,17 +1146,50 @@ private final class ScriptedSecurityTool: SecurityToolRunning {
     }
 }
 
+// 面板测试里，面板的后台队列和测试线程会同时读写它（模拟另一个进程），所以这几项都加锁。
 final class MemoryKeychain: KeychainStoring {
-    var blob: String
-    var writes: [String] = []
-    var reads = 0
+    private let guarded = NSLock()
+    private var storedBlob: String
+    private var storedWrites: [String] = []
+    private var storedReads = 0
+    private var storedMissing = false
+    private var storedDenied = false
 
     init(_ blob: String) {
-        self.blob = blob
+        storedBlob = blob
     }
 
-    var missing = false
-    var denied = false
+    private func locked<T>(_ body: () -> T) -> T {
+        guarded.lock()
+        defer { guarded.unlock() }
+        return body()
+    }
+
+    var blob: String {
+        get { locked { storedBlob } }
+        set { locked { storedBlob = newValue } }
+    }
+
+    var writes: [String] {
+        get { locked { storedWrites } }
+        set { locked { storedWrites = newValue } }
+    }
+
+    var reads: Int {
+        get { locked { storedReads } }
+        set { locked { storedReads = newValue } }
+    }
+
+    var missing: Bool {
+        get { locked { storedMissing } }
+        set { locked { storedMissing = newValue } }
+    }
+
+    var denied: Bool {
+        get { locked { storedDenied } }
+        set { locked { storedDenied = newValue } }
+    }
+
     var writeLimit: Int?
     var onWrite: ((String) -> Void)?
     var onBeforeRestore: (() -> Void)?
@@ -1024,14 +1203,14 @@ final class MemoryKeychain: KeychainStoring {
     }
 
     func readBlob() throws -> String {
-        reads += 1
-        if denied {
-            throw AccountFailure(.keychainDenied)
+        let (value, failure): (String, TextKey?) = locked {
+            storedReads += 1
+            return (storedBlob, storedDenied ? .keychainDenied : storedMissing ? .keychainMissing : nil)
         }
-        if missing {
-            throw AccountFailure(.keychainMissing)
+        if let failure {
+            throw AccountFailure(failure)
         }
-        return blob
+        return value
     }
 
     func writeBlob(_ blob: String) throws {
@@ -1040,10 +1219,12 @@ final class MemoryKeychain: KeychainStoring {
         if failOnAttempt == writeAttempts {
             throw AccountFailure(.writeMismatch)
         }
-        writes.append(blob)
-        self.blob = blob
-        missing = false
-        denied = false
+        locked {
+            storedWrites.append(blob)
+            storedBlob = blob
+            storedMissing = false
+            storedDenied = false
+        }
         onWrite?(blob)
     }
 
@@ -1165,16 +1346,39 @@ final class ScriptedUsage: UsageFetching {
     }
 }
 
+// 面板在后台队列里调它，测试在主线程读计数，所以加锁。
 final class ScriptedRefresher: QuotaRefreshStarting {
-    var started = 0
-    var workers = 0
+    private let guarded = NSLock()
+    private var counts = (started: 0, workers: 0, startedIfStale: 0, workersIfStale: 0)
+    private var seenRequests: [String] = []
 
-    func startDetached() {
-        started += 1
+    private func locked<T>(_ body: () -> T) -> T {
+        guarded.lock()
+        defer { guarded.unlock() }
+        return body()
     }
 
-    func spawnWorker() {
-        workers += 1
+    var started: Int { locked { counts.started } }
+    var workers: Int { locked { counts.workers } }
+    // 其中带 --if-stale <编号> 的次数，以及带上的编号（按顺序）。
+    var startedIfStale: Int { locked { counts.startedIfStale } }
+    var workersIfStale: Int { locked { counts.workersIfStale } }
+    var requests: [String] { locked { seenRequests } }
+
+    func startDetached(request: String?) {
+        locked {
+            counts.started += 1
+            counts.startedIfStale += request == nil ? 0 : 1
+            seenRequests += request.map { [$0] } ?? []
+        }
+    }
+
+    func spawnWorker(request: String?) {
+        locked {
+            counts.workers += 1
+            counts.workersIfStale += request == nil ? 0 : 1
+            seenRequests += request.map { [$0] } ?? []
+        }
     }
 }
 

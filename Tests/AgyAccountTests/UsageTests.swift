@@ -201,6 +201,109 @@ final class UsageTests: XCTestCase {
         XCTAssertNil(decodeUsage(Data("[]".utf8), email: "alice@example.com"))
     }
 
+    // agy 自己记下的额度里没有邮箱。只在比记录新、周额度没用满并且重置时间和记录里一样时才用，只换记录里有的几项。
+    func testLiveQuotaOnlyCoversTheAccountWhoseWeeklyWindowMatches() throws {
+        let live = try XCTUnwrap(parseLiveQuota(Data(liveQuotaJSON.utf8)))
+        let iso = ISO8601DateFormatter()
+        XCTAssertEqual(live.updatedAt, iso.date(from: "2026-11-30T12:05:25Z"))
+        XCTAssertEqual(live.buckets.map(\.id), ["3p-5h", "gemini-5h", "gemini-weekly"])
+        XCTAssertEqual(live.buckets[1], UsageBucket(id: "gemini-5h", remaining: 0.7968079, resetTime: "2026-11-30T16:39:50Z"))
+        XCTAssertNil(parseLiveQuota(Data("nope".utf8)))
+        XCTAssertNil(parseLiveQuota(Data(#"{"quota":{}}"#.utf8)))
+        XCTAssertNil(parseLiveQuota(Data(#"{"updated_at":"soon","quota":{}}"#.utf8)))
+
+        let record = UsageSnapshot(planID: "g1-pro-tier", planName: "", buckets: [
+            UsageBucket(id: "gemini-weekly", remaining: 0.2, resetTime: "2026-12-03T15:15:42Z"),
+            UsageBucket(id: "gemini-5h", remaining: 1, resetTime: "2026-11-30T16:39:26Z"),
+        ], modelsLocked: true, project: "project-1")
+        let fetched = iso.date(from: "2026-11-30T11:39:26Z")
+        var expected = record
+        expected.buckets = [
+            UsageBucket(id: "gemini-weekly", remaining: 0.1463807, resetTime: "2026-12-03T15:15:42Z"),
+            UsageBucket(id: "gemini-5h", remaining: 0.7968079, resetTime: "2026-11-30T16:39:50Z"),
+        ]
+        XCTAssertEqual(applyLiveQuota(live, to: record, fetchedAt: fetched), expected)
+
+        // 记录不比 agy 记下的旧，或者读不出记录是什么时候查的。
+        XCTAssertNil(applyLiveQuota(live, to: record, fetchedAt: live.updatedAt))
+        XCTAssertNil(applyLiveQuota(live, to: record, fetchedAt: nil))
+        // 另一个账号：周额度的重置时间对不上。切换之后旧会话写下的就是这种。
+        var other = record
+        other.buckets[0].resetTime = "2026-12-03T15:16:51Z"
+        XCTAssertNil(applyLiveQuota(live, to: other, fetchedAt: fetched))
+        // 周额度满额时重置时间跟着查询时间走，当不了凭据。
+        var full = record
+        full.buckets[0].remaining = 1
+        XCTAssertNil(applyLiveQuota(live, to: full, fetchedAt: fetched))
+        XCTAssertNil(applyLiveQuota(live, to: UsageSnapshot(planID: "", planName: "", buckets: [record.buckets[1]]), fetchedAt: fetched))
+        // 记录里没有的项不加上去：免费账号通常只有周额度。
+        let free = UsageSnapshot(planID: "free-tier", planName: "", buckets: [record.buckets[0]])
+        XCTAssertEqual(applyLiveQuota(live, to: free, fetchedAt: fetched)?.buckets, [expected.buckets[0]])
+
+        // 坏的一项跳过：5h 写成 true/false、超出 0…1、没用满却没有读得出来的重置时间，照记录显示 5h。
+        func liveWith(fiveHour: String, weekly: String = #"{"remaining_fraction":0.1463807,"reset_time":"2026-12-03T15:15:42Z"}"#) -> LiveQuota? {
+            parseLiveQuota(Data(#"{"updated_at":"2026-11-30T12:05:25Z","quota":{"gemini-5h":\#(fiveHour),"gemini-weekly":\#(weekly)}}"#.utf8))
+        }
+        for broken in [
+            #"{"remaining_fraction":false,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":true,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":1.5,"reset_time":"2026-11-30T16:39:50Z"}"#,
+            #"{"remaining_fraction":0.5}"#,
+            #"{"remaining_fraction":0.5,"reset_time":"soon"}"#,
+        ] {
+            let parsed = try XCTUnwrap(liveWith(fiveHour: broken), broken)
+            XCTAssertEqual(parsed.buckets.map(\.id), ["gemini-weekly"], broken)
+            XCTAssertEqual(applyLiveQuota(parsed, to: record, fetchedAt: fetched)?.buckets, [expected.buckets[0], record.buckets[1]], broken)
+        }
+        // 满额时重置时间可以是 1970 年的占位值，照样能读。
+        let placeholder = try XCTUnwrap(liveWith(fiveHour: #"{"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}"#))
+        XCTAssertEqual(placeholder.buckets.first?.remaining, 1)
+        // 周额度坏了：整个快照不用。
+        let badWeekly = try XCTUnwrap(liveWith(fiveHour: #"{"remaining_fraction":0.5,"reset_time":"2026-11-30T16:39:50Z"}"#, weekly: #"{"remaining_fraction":false,"reset_time":"2026-12-03T15:15:42Z"}"#))
+        XCTAssertNil(applyLiveQuota(badWeekly, to: record, fetchedAt: fetched))
+    }
+
+    // 面板打开时和 refresh quota --if-stale 拿到锁之后用的同一条规则：按名字加邮箱认人，只认 0 到 60 秒内的时间。
+    func testQuotaLookupTargetsOnlyAccountsNotRecentlyTried() throws {
+        let now = try XCTUnwrap(parseTimestamp("2026-01-01T00:10:00Z"))
+        func at(_ seconds: TimeInterval) -> Date {
+            now.addingTimeInterval(-seconds)
+        }
+        func targets(_ records: [QuotaRecord], _ failed: [FailedLookup] = []) -> [String] {
+            quotaLookupTargets(records, failed: failed, at: now)
+        }
+        let a = "a@example.com"
+        let b = "b@example.com"
+        XCTAssertEqual(targets([]), [])
+        XCTAssertEqual(targets([QuotaRecord(name: "a", email: a, fetchedAt: at(59))]), [])
+        XCTAssertEqual(targets([QuotaRecord(name: "a", email: a, fetchedAt: at(60))]), ["a"])
+        XCTAssertEqual(targets([QuotaRecord(name: "a", email: a, fetchedAt: nil)]), ["a"])
+        // 时钟往回拨了一小时：记在将来的时间不算新（R2-08）。
+        XCTAssertEqual(targets([QuotaRecord(name: "a", email: a, fetchedAt: at(-3600))]), ["a"])
+        // a 刚查到或者刚没查到都不再查，后来存的 b 要查（R2-01）。
+        let fresh = QuotaRecord(name: "a", email: a, fetchedAt: at(5))
+        let newcomer = QuotaRecord(name: "b", email: b, fetchedAt: nil)
+        XCTAssertEqual(targets([fresh, newcomer]), ["b"])
+        let missing = QuotaRecord(name: "a", email: a, fetchedAt: nil)
+        XCTAssertEqual(targets([missing, newcomer], [FailedLookup(name: "a", email: a, at: at(5))]), ["b"])
+        XCTAssertEqual(targets([missing], [FailedLookup(name: "a", email: a, at: at(60))]), ["a"])
+        XCTAssertEqual(targets([missing], [FailedLookup(name: "a", email: a, at: at(-3600))]), ["a"])
+        // 同一个名字后来存成了另一个邮箱，或者旧格式只记了名字：都不能凭它跳过（R2-02）。
+        XCTAssertEqual(targets([QuotaRecord(name: "a", email: b, fetchedAt: nil)], [FailedLookup(name: "a", email: a, at: at(5))]), ["a"])
+        XCTAssertEqual(targets([missing], [FailedLookup(name: "a")]), ["a"])
+
+        XCTAssertFalse(shouldRefreshQuota(due: false, sinceLastStart: nil))
+        XCTAssertTrue(shouldRefreshQuota(due: true, sinceLastStart: nil))
+        XCTAssertFalse(shouldRefreshQuota(due: true, sinceLastStart: 59))
+        XCTAssertTrue(shouldRefreshQuota(due: true, sinceLastStart: quotaFreshness))
+
+        // 轮次从不正常的值往下数时不溢出（R2-06）。
+        XCTAssertEqual(nextRound(after: 0), 1)
+        XCTAssertEqual(nextRound(after: 41), 42)
+        XCTAssertEqual(nextRound(after: Int.max), 1)
+        XCTAssertEqual(nextRound(after: -5), 1)
+    }
+
     func testClientSecretsAreFoundInsideABinary() {
         let first = fakeSecret("a")
         let second = fakeSecret("b")
@@ -398,7 +501,7 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(handed, "refresh quota --detach tty=no leader=no\n")
 
         let started = Date()
-        spawner.spawnWorker()
+        spawner.spawnWorker(request: nil)
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
         var seen = handed
         for _ in 0 ..< 60 where !seen.contains("refresh quota tty=no") {
@@ -406,6 +509,16 @@ final class UsageTests: XCTestCase {
             seen = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
         }
         XCTAssertEqual(seen, handed + "refresh quota tty=no leader=yes\n")
+
+        // 面板自动启动的那一次：--if-stale 和编号跟着转手进程一直传到真正查询的进程。
+        try Data().write(to: calls)
+        spawner.startDetached(request: "req-1")
+        spawner.spawnWorker(request: "req-1")
+        for _ in 0 ..< 60 where !seen.contains("refresh quota --if-stale req-1 tty=no") {
+            usleep(100_000)
+            seen = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        }
+        XCTAssertEqual(seen, "refresh quota --detach --if-stale req-1 tty=no leader=no\nrefresh quota --if-stale req-1 tty=no leader=yes\n")
         SelfSpawner(executable: directory.appendingPathComponent("missing").path).startDetached()
     }
 
@@ -453,6 +566,15 @@ final class UsageTests: XCTestCase {
     private let planJSON = """
     {"currentTier":{"id":"free-tier","name":"Antigravity"},"cloudaicompanionProject":"project-1",\
     "paidTier":{"id":"g1-pro-tier","name":"Google AI Pro","availableCredits":[{"creditType":"GOOGLE_ONE_AI"}]}}
+    """
+
+    private let liveQuotaJSON = """
+    {"quota":{\
+    "3p-5h":{"remaining_fraction":1,"reset_in_seconds":0,"reset_time":"1970-01-01T00:00:00Z"},\
+    "broken":{"reset_time":"2026-12-01T00:00:00Z"},\
+    "gemini-5h":{"remaining_fraction":0.7968079,"reset_in_seconds":16464,"reset_time":"2026-11-30T16:39:50Z"},\
+    "gemini-weekly":{"remaining_fraction":0.1463807,"reset_in_seconds":270616,"reset_time":"2026-12-03T15:15:42Z"}},\
+    "updated_at":"2026-11-30T12:05:25.627157+00:00"}
     """
 
     private let summaryJSON = """

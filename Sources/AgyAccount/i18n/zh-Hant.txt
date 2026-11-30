@@ -7,7 +7,7 @@
   agy-cs colab <指令>
 
 指令
-  current                      顯示已記錄的目前電子郵件，不開啟鑰匙圈
+  current                      顯示目前登入的電子郵件，讀一次鑰匙圈
   list, ls                     列出已保存的帳號，以及上次切換時記下的方案和額度。不寫指令時也是這條
   save <名字>                  把目前鑰匙圈登入存成一個名字
   save <名字> --force          名字下面已經存著另一個登入時，確認後取代它
@@ -16,7 +16,7 @@
   switch <名字>                切換到已保存的帳號
   next                         切換到下一個已保存的帳號
   refresh quota                重新查詢所有已保存帳號的方案和額度，然後列出來
-  rename <新名字>              把目前帳號改名為新名字，不開啟鑰匙圈
+  rename <新名字>              把目前帳號改名為新名字，讀一次鑰匙圈確認目前帳號
   rename <舊名字> <新名字>     把帳號舊名字改名為新名字，不開啟鑰匙圈
   move <名字> <位置>           把帳號移到列表的第幾位，1 是最前面
   rm <名字>                    刪除一個已保存的副本，不改目前鑰匙圈登入
@@ -33,10 +33,10 @@
 help、-h、--help 都顯示這份說明。
 未指定語言時跟隨系統。代碼: zh-Hans 简体中文、zh-Hant 繁體中文、en English、ja 日本語。
 首次安裝且還沒有帳號記錄時，會讀取一次鑰匙圈，用電子郵件 @ 前面的字元保存目前登入。
-之後 current、list、rm、rename、move、language、help 只讀 ~/.agy-cs/ 裡的非密鑰記錄。
-save、switch、next，以及上面這次初始化，才會讀取鑰匙圈。密鑰副本仍在 ~/.gemini/antigravity-cli/accounts/。
-switch、next 和新增帳號成功之後，會另起一個背景行程連網查詢每個帳號的方案和額度，記在 ~/.agy-cs/usage/。切換不等它，也不受它影響。
-list 只顯示這些記錄，不連網；過了重置時間的額度按 100% 顯示。refresh quota 立刻查一次，不讀鑰匙圈。
+之後 move、language、help 只讀 ~/.agy-cs/ 裡的非密鑰記錄，不讀鑰匙圈。
+current、list、rm、不帶舊名字的 rename 讀一次鑰匙圈，只用來確認目前登入的是哪個電子郵件；save、switch、next 讀取鑰匙圈，switch 和 next 還會寫入。密鑰副本仍在 ~/.gemini/antigravity-cli/accounts/。
+switch、next 和新增帳號成功之後，會另起一個背景行程連網查詢每個帳號的方案和額度，記在 ~/.agy-cs/usage/。切換不等它，也不受它影響。選單列面板打開時記錄超過 1 分鐘沒更新，也會這樣查一次。
+list 只顯示這些記錄，不查額度；只有 Colab 鑰匙圈裡出現沒見過的登入時，會連網查一次它的電子郵件。過了重置時間的額度按 100% 顯示。目前帳號如果 agy 在本機記下了更新的額度，顯示 agy 記下的。refresh quota 立刻查一次：連網只用保存的副本，開始前和列出結果時各讀一次鑰匙圈（目前登入還沒保存過就先存下來，一起查）。
 不帶名字的 switch 和 switch add 才會在目前終端機啟動 agy。新增帳號會先保住目前登入，再開啟 agy；沒有換成新電子郵件就退出時，會恢復原來的登入。
 加上 colab 前綴可切換 google-colab-cli 帳號（例如 agy-cs colab ls、agy-cs colab switch <名字>、agy-cs colab refresh quota），使用相同的子指令；密鑰副本放在 ~/.config/colab-cli/accounts/，非密鑰記錄與額度快取放在 ~/.agy-cs/colab/。colab switch add 會打開瀏覽器登入，允許後自動完成，不打開終端機。
 
