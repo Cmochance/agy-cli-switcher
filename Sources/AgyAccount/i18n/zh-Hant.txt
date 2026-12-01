@@ -905,3 +905,6 @@ Ghostty 關閉了 AppleScript（macos-applescript）
 
 [relaunchAccountChanged]
 詢問期間帳號又被切換了，這些工作階段都沒有動。
+
+[relaunchRevertFailed]
+舊工作階段結束時把登入寫回了 %1，沒能改回 %2。請再切換一次。

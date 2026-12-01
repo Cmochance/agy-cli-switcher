@@ -119,8 +119,10 @@ struct GhosttyAutomation {
         try get(property("Gpid", of: terminal(id)), pid: pid).int32Value
     }
 
-    // 先 Ctrl+U 清掉这一行，再按粘贴的方式输入（zsh 开着 bracketed paste，只进行编辑器），最后回车执行。
+    // 先 Ctrl+E 到行尾、再 Ctrl+U 清掉这一行（bash 的 Ctrl+U 只删光标前面的），再按粘贴的方式输入
+    // （zsh 开着 bracketed paste，只进行编辑器），最后回车执行。
     func type(_ line: String, pid: Int32, terminal id: String) throws {
+        try sendKey("e", modifiers: "control", pid: pid, terminal: id)
         try sendKey("u", modifiers: "control", pid: pid, terminal: id)
         let input = event("Ghst", "InTx", pid: pid)
         input.setParam(NSAppleEventDescriptor(string: line), forKeyword: fourCC("----"))

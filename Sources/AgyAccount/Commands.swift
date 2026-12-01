@@ -1520,6 +1520,7 @@ private struct RelaunchReport {
     var becameBusy: [RelaunchCandidate] = []
     var skipped: [RelaunchSkip] = []
     var reverted: (from: String, to: String)?
+    var revertFailed: (from: String, to: String)?
     var changed = false
 }
 
@@ -1535,9 +1536,10 @@ extension AccountCommands {
         var failure: Error?
         try locked {
             let target = try plan?.targetName ?? name ?? upcomingName()
-            if let expecting {
+            // 提问时说的是哪个邮箱（面板带着 --expect，终端里是 plan 记下的），这个名字现在存的不是它就不切换。
+            if let asked = expecting ?? plan?.targetEmail {
                 let saved = try files.readSaved(checkName(target)).meta.email
-                guard saved == expecting else {
+                guard saved == asked else {
                     throw AccountFailure(.switchTargetChanged, target, saved)
                 }
             }
@@ -1608,17 +1610,28 @@ extension AccountCommands {
             let result = relauncher.terminate(settled)
             ended = result.exited
             report.stuck = result.stuck
-            report.reverted = previousEmail.flatMap { revertWriteback(to: newBlob, email: newEmail, from: $0) }
+            if let previousEmail {
+                do {
+                    report.reverted = try revertWriteback(to: newBlob, email: newEmail, from: previousEmail)
+                } catch {
+                    report.revertFailed = (previousEmail, newEmail)
+                }
+            }
         }
         report.restarted = relauncher.resume(ended)
         speak(report)
+        // 改不回去时钥匙串里还是旧登录，刚重新打开的会话也在用它。不能装作成功。
+        if let failed = report.revertFailed {
+            throw AccountFailure(.relaunchRevertFailed, failed.from, failed.to)
+        }
     }
 
     private func relaunchPlan(for name: String?, request: RelaunchRequest) throws -> RelaunchPlan? {
         guard provider == .antigravity, profile.relaunchSessionsEnabled() else {
             return nil
         }
-        let targetName = try name.map { try checkName($0) } ?? upcomingName()
+        // next 要先恢复中断的新增账号再算目标，和不开设置时一样在锁里做；算完就放开，提问期间不拿锁。
+        let targetName = try name.map { try checkName($0) } ?? locked { try upcomingName() }
         let targetEmail = try files.readSaved(targetName).meta.email
         guard let current = try? captureLogin(), current.meta.email != targetEmail else {
             return nil
@@ -1702,11 +1715,12 @@ extension AccountCommands {
 
     // 旧会话退出时可能把它的登录写回钥匙串（CHX-13）。只认原来那个邮箱：提问期间别的终端切到了第三个账号，
     // 那是正常的切换，不能改回去。写之前再核对一次钥匙串仍是刚才读到的那一份。
-    private func revertWriteback(to blob: String, email: String, from previous: String) -> (from: String, to: String)? {
+    // 读不出来、不是旧邮箱、或者写之前钥匙串又变了，都不改，返回 nil；真正去改却失败了才抛出来。
+    private func revertWriteback(to blob: String, email: String, from previous: String) throws -> (from: String, to: String)? {
         guard previous != email,
               let current = try? keychain.readBlob(), current != blob,
               let meta = try? decodeKeychainBlob(current), meta.email == previous,
-              (try? keychain.restoreBlob(blob, ifCurrentEquals: current)) == true
+              try keychain.restoreBlob(blob, ifCurrentEquals: current)
         else {
             return nil
         }

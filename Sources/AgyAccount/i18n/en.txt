@@ -905,3 +905,6 @@ Restart
 
 [relaunchAccountChanged]
 The account was switched again while asking, so none of these sessions were touched.
+
+[relaunchRevertFailed]
+An old session wrote %1 back to the keychain when it exited, and it could not be changed back to %2. Switch again.

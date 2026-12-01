@@ -905,3 +905,6 @@ Ghostty 关闭了 AppleScript（macos-applescript）
 
 [relaunchAccountChanged]
 提问期间账号又被切换了，这些会话都没有动。
+
+[relaunchRevertFailed]
+旧会话退出时把登录写回了 %1，没能改回 %2。请再切换一次。

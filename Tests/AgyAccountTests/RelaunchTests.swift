@@ -438,6 +438,12 @@ final class RelaunchTests: XCTestCase {
         try writeSteps(conversations.appendingPathComponent("\(conversationB).db"), statuses: [3])
         XCTAssertFalse(ConversationActivity.isRunning(conversation: conversationA, root: root, reader: reader, now: later))
 
+        // 子代理的会话库还在却读不出来：按正在运行处理。已经删掉了：不看它。
+        try Data("not a database".utf8).write(to: conversations.appendingPathComponent("\(conversationB).db"))
+        XCTAssertTrue(ConversationActivity.isRunning(conversation: conversationA, root: root, reader: reader, now: later))
+        try FileManager.default.removeItem(at: conversations.appendingPathComponent("\(conversationB).db"))
+        XCTAssertFalse(ConversationActivity.isRunning(conversation: conversationA, root: root, reader: reader, now: later))
+
         try writeSummaries(root.appendingPathComponent("conversation_summaries.db"), notFullyIdle: true, child: nil)
         XCTAssertTrue(ConversationActivity.isRunning(conversation: conversationA, root: root, reader: reader, now: later))
 
@@ -765,6 +771,75 @@ final class RelaunchTests: XCTestCase {
         ])
         XCTAssertEqual(confirmed.code, 0)
         XCTAssertEqual(fixture.relauncher.terminated, [[idle]])
+    }
+
+    // 终端里提问期间，这个名字被改存成了别的登录：拿锁之后核对，不切换，也不结束会话。
+    func testTheTerminalPathAlsoRefusesANameReplacedDuringTheQuestion() throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [relaunchCandidate(203, .idle)])
+        fixture.terminal.isInteractive = true
+        fixture.terminal.lines = ["y"]
+        let carol = makeBlob(email: "carol@example.com", refresh: "c")
+        fixture.relauncher.onSurvey = { asking in
+            if asking {
+                try? fixture.writeLegacyRecord(name: "bob", blob: carol)
+            }
+        }
+
+        let refused = fixture.run(["switch", "bob"])
+        XCTAssertEqual(refused.code, 1)
+        XCTAssertTrue(refused.errors.contains("bob 现在保存的是 carol@example.com，和刚才看到的不一样，所以没有切换。"))
+        XCTAssertEqual(fixture.relauncher.terminated, [])
+        XCTAssertTrue(fixture.keychain.writes.isEmpty)
+    }
+
+    // 上一次新增账号做到一半进程没了：钥匙串是空的，开着设置时 next 也要先把原来的登录写回去再算目标。
+    func testNextRecoversAnInterruptedAddBeforeResolvingTheTarget() throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        let alice = fixture.keychain.blob
+        try FileManager.default.createDirectory(
+            at: fixture.locations.rollbackURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data((alice + "\n").utf8).write(to: fixture.locations.rollbackURL)
+        fixture.keychain.missing = true
+
+        let next = fixture.run(["next"])
+        XCTAssertEqual(next.code, 0, next.errors.joined(separator: "\n"))
+        XCTAssertEqual(fixture.run(["current"]).output, ["bob@example.com"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.locations.rollbackURL.path))
+    }
+
+    // 改回钥匙串失败时不能装作成功：会话照样重新打开，但指令报错退出。
+    func testAFailedRevertIsReported() throws {
+        let alice = makeBlob(email: "alice@example.com", refresh: "a")
+        let carol = makeBlob(email: "carol@example.com", refresh: "c")
+        let fixture = try Fixture(blob: alice)
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        let idle = relaunchCandidate(203, .idle)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [idle])
+        fixture.terminal.isInteractive = true
+        fixture.terminal.lines = ["y"]
+        fixture.launcher.supply = {
+            fixture.keychain.blob = carol
+            fixture.keychain.missing = false
+        }
+        fixture.relauncher.onTerminate = {
+            fixture.keychain.blob = alice
+            fixture.keychain.failOnAttempt = fixture.keychain.writeAttempts + 1
+        }
+
+        let added = fixture.run(["switch", "add"])
+        XCTAssertEqual(added.code, 1)
+        XCTAssertTrue(added.errors.contains("旧会话退出时把登录写回了 alice@example.com，没能改回 carol@example.com。请再切换一次。"))
+        XCTAssertEqual(fixture.relauncher.resumed, [[idle]])
+        XCTAssertEqual(fixture.keychain.blob, alice)
     }
 
     // /logout 之后没有当前登录，切换本身会失败：不能先把会话结束掉。

@@ -353,6 +353,7 @@ public enum TextKey: String, CaseIterable {
     case panelRelaunchSwitch
     case switchTargetChanged
     case relaunchAccountChanged
+    case relaunchRevertFailed
 }
 
 struct AccountFailure: Error, Equatable {

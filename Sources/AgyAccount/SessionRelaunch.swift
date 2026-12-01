@@ -289,11 +289,16 @@ enum ConversationActivity {
         if reader.readConversationSummaries(at: summaries)[conversation]?.notFullyIdle == true {
             return true
         }
+        // 子代理的会话库已经删掉了就不看；还在却读不出来，按正在运行处理。
         for child in reader.readConversationChildren(at: summaries)[conversation] ?? [] {
             let childDatabase = conversations.appendingPathComponent("\(child).db")
-            if let childStatuses = reader.recentStepStatuses(at: childDatabase, limit: recentSteps),
-               childStatuses.contains(where: activeStatuses.contains)
-            {
+            guard FileManager.default.fileExists(atPath: childDatabase.path) else {
+                continue
+            }
+            guard let childStatuses = reader.recentStepStatuses(at: childDatabase, limit: recentSteps) else {
+                return true
+            }
+            if childStatuses.contains(where: activeStatuses.contains) {
                 return true
             }
         }
