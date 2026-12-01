@@ -18,10 +18,12 @@ final class ScriptedRelauncher: SessionRelaunching {
     var permissionRequests = 0
     var events: [String] = []
     var onTerminate: (() -> Void)?
+    var onSurvey: ((Bool) -> Void)?
 
     func survey(askPermission: Bool) -> RelaunchSurvey {
         asked.append(askPermission)
         events.append("survey")
+        onSurvey?(askPermission)
         return surveys.isEmpty ? survey : surveys.removeFirst()
     }
 
@@ -160,6 +162,10 @@ final class RelaunchTests: XCTestCase {
             XCTAssertNil(AgyRelaunchArguments.shellWord(word), word)
         }
         XCTAssertEqual(AgyRelaunchArguments.shellWord("$HOME/x"), "'$HOME/x'")
+        // zsh 会把开头的 =foo 展开成命令路径，fish 对开头的 % 也有特殊处理。
+        XCTAssertEqual(AgyRelaunchArguments.shellWord("=foo"), "'=foo'")
+        XCTAssertEqual(AgyRelaunchArguments.shellWord("%self"), "'%self'")
+        XCTAssertEqual(AgyRelaunchArguments.shellWord("a=b%c"), "a=b%c")
         XCTAssertEqual(AgyRelaunchArguments.shellWord("--mode=plan"), "--mode=plan")
     }
 
@@ -332,6 +338,49 @@ final class RelaunchTests: XCTestCase {
         } else {
             XCTFail("acp label")
         }
+    }
+
+    func testLabelsAndDirectoriesNeverCarryTerminalControlCharacters() {
+        var context = context()
+        context.title = { _, _ in "\u{1B}]52;c;ZXZpbA==\u{07}修复\u{9B}登录" }
+        guard case .candidate(let titled) = verdict(session(), context) else {
+            return XCTFail("titled")
+        }
+        XCTAssertEqual(titled.label, " ]52;c;ZXZpbA== 修复 登录")
+        XCTAssertEqual(RelaunchPlanner.displayDirectory("/home/me/a\u{1B}[8mb", home: home), "~/a [8mb")
+        XCTAssertFalse(titled.label.unicodeScalars.contains { $0.value < 0x20 || (0x7f ... 0x9f).contains($0.value) })
+    }
+
+    func testTheShellMustStillBeTheSameShellInTheForeground() {
+        let ready = relaunchCandidate(203, .idle)
+        func shell(path: String = "/bin/zsh", start: UInt64 = 1_764_580_000, group: Int32 = 202) -> ScannedProcess {
+            ScannedProcess(
+                identity: TrackedProcess(pid: 202, startSec: start, startUsec: 0),
+                parent: 1,
+                group: 202,
+                terminalDevice: 3,
+                terminalGroup: group,
+                path: path,
+                arguments: ["-zsh"]
+            )
+        }
+        XCTAssertTrue(RelaunchPlanner.shellIsReady(shell(), for: ready))
+        XCTAssertFalse(RelaunchPlanner.shellIsReady(nil, for: ready))
+        // agy 还在前台，或者 shell 又起了一个前台任务。
+        XCTAssertFalse(RelaunchPlanner.shellIsReady(shell(group: 203), for: ready))
+        // 同一个 pid 换成了别的进程。
+        XCTAssertFalse(RelaunchPlanner.shellIsReady(shell(start: 9), for: ready))
+        // shell 被 exec 成了别的程序（比如 exec vim）。
+        XCTAssertFalse(RelaunchPlanner.shellIsReady(shell(path: "/usr/bin/vim"), for: ready))
+    }
+
+    // 发 SIGTERM 之前就已经没了的会话不能算“已结束”，否则会替用户把他刚关掉的会话又打开。
+    func testSessionsThatAreAlreadyGoneAreNotReopened() {
+        var gone = relaunchCandidate(203, .idle)
+        gone.process = TrackedProcess(pid: Int32.max - 7, startSec: 1, startUsec: 1)
+        let result = SystemSessionRelauncher(home: home, exitWait: 0.1).terminate([gone])
+        XCTAssertEqual(result.exited, [])
+        XCTAssertEqual(result.stuck, [])
     }
 
     // MARK: 运行状态
@@ -588,6 +637,56 @@ final class RelaunchTests: XCTestCase {
         XCTAssertEqual(fixture.relauncher.resumed, [[idle]])
         XCTAssertEqual(fixture.keychain.blob, carol)
         XCTAssertEqual(fixture.launcher.started, 1)
+    }
+
+    // 提问期间别的终端切到了第三个账号：那是正常的切换，不改回去。
+    func testAddingAnAccountLeavesALoginFromAnotherSwitchAlone() throws {
+        let alice = makeBlob(email: "alice@example.com", refresh: "a")
+        let carol = makeBlob(email: "carol@example.com", refresh: "c")
+        let dave = makeBlob(email: "dave@example.com", refresh: "d")
+        let fixture = try Fixture(blob: alice)
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [relaunchCandidate(203, .idle)])
+        fixture.terminal.isInteractive = true
+        fixture.terminal.lines = ["y"]
+        fixture.launcher.supply = {
+            fixture.keychain.blob = carol
+            fixture.keychain.missing = false
+        }
+        fixture.relauncher.onTerminate = { fixture.keychain.blob = dave }
+
+        let added = fixture.run(["switch", "add"])
+        XCTAssertEqual(added.code, 0, added.errors.joined(separator: "\n"))
+        XCTAssertEqual(fixture.keychain.blob, dave)
+        XCTAssertFalse(added.output.contains { $0.hasPrefix("旧会话退出时把登录写回了") })
+    }
+
+    // 提问之后别的进程已经切到了目标邮箱：不结束会话；next 也不在拿锁之后改去切别的账号。
+    func testNextKeepsTheAskedTargetAndSkipsSessionsWhenAlreadySwitched() throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        fixture.keychain.blob = makeBlob(email: "carol@example.com", refresh: "c")
+        XCTAssertEqual(fixture.run(["save", "carol"]).code, 0)
+        fixture.keychain.blob = makeBlob(email: "alice@example.com", refresh: "a")
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [relaunchCandidate(203, .idle)])
+        fixture.terminal.isInteractive = true
+        fixture.terminal.lines = ["y"]
+        let bob = makeBlob(email: "bob@example.com", refresh: "b")
+        fixture.relauncher.onSurvey = { asking in
+            if asking {
+                fixture.keychain.blob = bob
+            }
+        }
+
+        let next = fixture.run(["next"])
+        XCTAssertEqual(next.code, 0, next.errors.joined(separator: "\n"))
+        XCTAssertTrue(next.output.contains("以下 agy 会话还在用旧账号，可以一起切换到 bob@example.com："))
+        XCTAssertEqual(fixture.relauncher.terminated, [])
+        XCTAssertEqual(fixture.relauncher.resumed, [])
+        XCTAssertEqual(fixture.run(["current"]).output, ["bob@example.com"])
     }
 
     func testRelaunchSettingCommands() throws {

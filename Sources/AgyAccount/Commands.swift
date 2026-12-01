@@ -1506,6 +1506,9 @@ enum RelaunchRequest: Equatable {
 }
 
 private struct RelaunchPlan {
+    // 提问时说的是哪个账号。next 在拿锁之后不再重算，免得问的是 A、切的却是 B。
+    var targetName: String
+    var targetEmail: String
     // 用户选了切换的会话，以及当时显示的状态。
     var decisions: [TrackedProcess: RelaunchSessionState]
 }
@@ -1524,12 +1527,16 @@ extension AccountCommands {
     // 先问（不拿锁，什么都不改）；拿锁之后重新扫描，结束选中的会话，再写钥匙串，防止它们退出时把旧登录写回去；
     // 放开锁之后在原面板里重新打开。写钥匙串失败时，已经结束的会话仍然重新打开，用的是原来的登录。
     fileprivate func changeAccount(to name: String?, request: RelaunchRequest) throws {
-        let plan = try relaunchPlan(for: name, request: request)
+        var plan = try relaunchPlan(for: name, request: request)
         var report = RelaunchReport()
         var ended: [RelaunchCandidate] = []
         var failure: Error?
         try locked {
-            let target = try name ?? upcomingName()
+            let target = try plan?.targetName ?? name ?? upcomingName()
+            // 提问之后别的进程已经切到了这个邮箱：这次不会换钥匙串，也就不结束任何会话。
+            if let planned = plan, (try? captureLogin())?.meta.email == planned.targetEmail {
+                plan = nil
+            }
             if let plan {
                 let result = relauncher.terminate(settle(plan, into: &report))
                 ended = result.exited
@@ -1561,7 +1568,11 @@ extension AccountCommands {
             return
         }
         let survey = relauncher.survey(askPermission: true)
-        let plan = RelaunchPlan(decisions: try decide(survey.candidates, name: "", email: newEmail, request: .decideHere))
+        let plan = RelaunchPlan(
+            targetName: "",
+            targetEmail: newEmail,
+            decisions: try decide(survey.candidates, name: "", email: newEmail, request: .decideHere)
+        )
         var report = RelaunchReport()
         guard !plan.decisions.isEmpty else {
             report.kept = survey.candidates
@@ -1578,7 +1589,7 @@ extension AccountCommands {
             let result = relauncher.terminate(settled)
             ended = result.exited
             report.stuck = result.stuck
-            report.reverted = revertWriteback(to: newBlob, email: newEmail)
+            report.reverted = previousEmail.flatMap { revertWriteback(to: newBlob, email: newEmail, from: $0) }
         }
         report.restarted = relauncher.resume(ended)
         speak(report)
@@ -1594,7 +1605,11 @@ extension AccountCommands {
             return nil
         }
         let survey = relauncher.survey(askPermission: true)
-        return RelaunchPlan(decisions: try decide(survey.candidates, name: targetName, email: targetEmail, request: request))
+        return RelaunchPlan(
+            targetName: targetName,
+            targetEmail: targetEmail,
+            decisions: try decide(survey.candidates, name: targetName, email: targetEmail, request: request)
+        )
     }
 
     // 默认全部不切换：只有用户明确选了切换的会话才会被结束。
@@ -1666,10 +1681,12 @@ extension AccountCommands {
         return restart
     }
 
-    // 旧会话退出时可能把它的登录写回钥匙串（CHX-13）。只在钥匙串仍是刚才读到的那一份时才改回去。
-    private func revertWriteback(to blob: String, email: String) -> (from: String, to: String)? {
-        guard let current = try? keychain.readBlob(), current != blob,
-              let meta = try? decodeKeychainBlob(current), meta.email != email,
+    // 旧会话退出时可能把它的登录写回钥匙串（CHX-13）。只认原来那个邮箱：提问期间别的终端切到了第三个账号，
+    // 那是正常的切换，不能改回去。写之前再核对一次钥匙串仍是刚才读到的那一份。
+    private func revertWriteback(to blob: String, email: String, from previous: String) -> (from: String, to: String)? {
+        guard previous != email,
+              let current = try? keychain.readBlob(), current != blob,
+              let meta = try? decodeKeychainBlob(current), meta.email == previous,
               (try? keychain.restoreBlob(blob, ifCurrentEquals: current)) == true
         else {
             return nil

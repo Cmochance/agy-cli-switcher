@@ -249,9 +249,10 @@ enum AgyRelaunchArguments {
         if scalars.contains(where: { $0 == "'" || $0 == "\\" || $0.value < 0x20 || $0.value == 0x7f }) {
             return nil
         }
+        // 开头的 = 会被 zsh 当成 =命令 展开，开头的 % 在 fish 里也有特殊含义，所以这两种也括起来。
         let plain = scalars.allSatisfy { scalar in
             scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "_@%+=:,./-".unicodeScalars.contains(scalar))
-        }
+        } && !["=", "%"].contains(scalars.first)
         return plain ? word : "'" + word + "'"
     }
 }
@@ -414,6 +415,16 @@ enum RelaunchPlanner {
         ))
     }
 
+    // 原来那个 shell 还是同一个进程、还是 shell 程序（没有被 exec 换成别的），并且重新拿到了终端前台，才往里输入。
+    static func shellIsReady(_ shell: ScannedProcess?, for candidate: RelaunchCandidate) -> Bool {
+        guard let shell else {
+            return false
+        }
+        return shell.identity == candidate.shell
+            && shells.contains(shell.executableName)
+            && shell.terminalGroup == candidate.shellGroup
+    }
+
     static func conversationID(fromLock path: String) -> String {
         URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
     }
@@ -432,9 +443,17 @@ enum RelaunchPlanner {
             return "~"
         }
         if path.hasPrefix(homePath + "/") {
-            return "~" + path.dropFirst(homePath.count)
+            return printable("~" + path.dropFirst(homePath.count))
         }
-        return path
+        return printable(path)
+    }
+
+    // 显示名和目录会原样印到终端上。对话标题是任意文字，里面的 ESC、BEL 这类控制字符换成空格，
+    // 免得被终端当成转义序列执行。
+    static func printable(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            scalar.value < 0x20 || (0x7f ... 0x9f).contains(scalar.value) ? " " : scalar
+        }))
     }
 
     private static func displayName(
@@ -450,7 +469,7 @@ enum RelaunchPlanner {
         }
         if snapshot.tty == nil || snapshot.agy.arguments.dropFirst().first.map(subcommands.contains) == true {
             let words = ["agy"] + (snapshot.agy.arguments.dropFirst().first.map { [$0] } ?? [])
-            return words.joined(separator: " ") + " (pid \(snapshot.agy.pid))"
+            return shortened(words.joined(separator: " ")) + " (pid \(snapshot.agy.pid))"
         }
         if let directory = snapshot.workingDirectory {
             let name = URL(fileURLWithPath: directory).lastPathComponent
@@ -465,7 +484,7 @@ enum RelaunchPlanner {
     }
 
     private static func shortened(_ text: String) -> String {
-        let single = text.replacingOccurrences(of: "\n", with: " ")
+        let single = printable(text)
         return single.count > 40 ? String(single.prefix(39)) + "…" : single
     }
 
@@ -550,30 +569,29 @@ struct SystemSessionRelauncher: SessionRelaunching {
         return RelaunchPlanner.survey(SystemSessionScanner().snapshots(), context: context)
     }
 
+    // 发信号之前就已经没了的会话不算：用户刚好自己关掉了它，不应该再替他打开。
     func terminate(_ candidates: [RelaunchCandidate]) -> (exited: [RelaunchCandidate], stuck: [RelaunchCandidate]) {
         let processes = SystemProcessList()
-        for candidate in candidates where processes.isProcessAlive(candidate.process) {
-            _ = kill(candidate.process.pid, SIGTERM)
+        let signaled = candidates.filter { candidate in
+            processes.isProcessAlive(candidate.process) && kill(candidate.process.pid, SIGTERM) == 0
         }
         let deadline = Date().addingTimeInterval(exitWait)
-        var waiting = candidates.filter { processes.isProcessAlive($0.process) }
+        var waiting = signaled.filter { processes.isProcessAlive($0.process) }
         while !waiting.isEmpty, Date() < deadline {
             usleep(50_000)
             waiting = waiting.filter { processes.isProcessAlive($0.process) }
         }
-        return (candidates.filter { candidate in !waiting.contains(candidate) }, waiting)
+        return (signaled.filter { candidate in !waiting.contains(candidate) }, waiting)
     }
 
     func resume(_ candidates: [RelaunchCandidate]) -> [RelaunchResult] {
-        let processes = SystemProcessList()
         var pending = candidates
         var ready: [RelaunchCandidate] = []
         var results: [RelaunchResult] = []
         let deadline = Date().addingTimeInterval(shellWait)
         while !pending.isEmpty {
             let now = pending.filter { candidate in
-                processes.isProcessAlive(candidate.shell)
-                    && ProcessInspector.process(candidate.shell.pid)?.terminalGroup == candidate.shellGroup
+                RelaunchPlanner.shellIsReady(ProcessInspector.process(candidate.shell.pid), for: candidate)
             }
             ready += now
             pending.removeAll { now.contains($0) }
@@ -589,7 +607,9 @@ struct SystemSessionRelauncher: SessionRelaunching {
         for candidate in ready {
             do {
                 let foreground = try automation.foregroundGroup(pid: candidate.ghostty, terminal: candidate.terminal)
-                guard foreground == candidate.shellGroup else {
+                guard foreground == candidate.shellGroup,
+                      RelaunchPlanner.shellIsReady(ProcessInspector.process(candidate.shell.pid), for: candidate)
+                else {
                     results.append(RelaunchResult(candidate: candidate, outcome: .shellNotReady))
                     continue
                 }
