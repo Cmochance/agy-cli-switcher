@@ -899,3 +899,9 @@ Ghostty 關閉了 AppleScript（macos-applescript）
 
 [panelRelaunchSwitch]
 重新啟動
+
+[switchTargetChanged]
+%1 現在儲存的是 %2，和剛才看到的不一樣，所以沒有切換。
+
+[relaunchAccountChanged]
+詢問期間帳號又被切換了，這些工作階段都沒有動。

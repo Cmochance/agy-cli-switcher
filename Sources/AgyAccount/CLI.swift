@@ -373,7 +373,7 @@ private func nameAndFlags(_ arguments: [String]) throws -> (name: String?, force
 }
 
 // switch -- <名字> 是面板点一行用的写法：以前留下的、名字正好是 add 的记录也能切过去，不会被当成新增账号。
-// --relaunch 和 --restart 也只给面板用，不写进 help：--relaunch ask 在有会话可以一起切换时什么都不改，
+// --relaunch、--restart 和 --expect 也只给面板用，不写进 help：--relaunch ask 在有会话可以一起切换时什么都不改，
 // 以 relaunchNeedsChoice 退出；--relaunch chosen 带着用户选了切换的会话（每个一个 --restart <令牌>）。
 private func parseSwitch(_ arguments: [String]) throws -> AccountCommandKind {
     let rest = Array(arguments.dropFirst())
@@ -402,8 +402,14 @@ private func parseSwitch(_ arguments: [String]) throws -> AccountCommandKind {
     }
     var mode: String?
     var tokens: [String] = []
+    var expecting: String?
     while let flag = flags.popFirst() {
         switch flag {
+        case "--expect" where expecting == nil:
+            guard let email = flags.popFirst(), !email.isEmpty else {
+                throw UsageFailure(.commandNoExtra, "switch")
+            }
+            expecting = email
         case "--relaunch" where mode == nil:
             guard let value = flags.popFirst(), ["ask", "chosen"].contains(value) else {
                 throw UsageFailure(.commandNoExtra, "switch")
@@ -420,11 +426,11 @@ private func parseSwitch(_ arguments: [String]) throws -> AccountCommandKind {
     }
     switch mode {
     case nil where tokens.isEmpty:
-        return .change(name, .decideHere)
+        return .change(name, .decideHere, expecting: expecting)
     case "ask" where tokens.isEmpty:
-        return .change(name, .ask)
+        return .change(name, .ask, expecting: expecting)
     case "chosen":
-        return .change(name, .chosen(tokens))
+        return .change(name, .chosen(tokens), expecting: expecting)
     default:
         throw UsageFailure(.commandNoExtra, "switch")
     }

@@ -351,6 +351,8 @@ public enum TextKey: String, CaseIterable {
     case panelRelaunchTitle
     case panelRelaunchKeep
     case panelRelaunchSwitch
+    case switchTargetChanged
+    case relaunchAccountChanged
 }
 
 struct AccountFailure: Error, Equatable {

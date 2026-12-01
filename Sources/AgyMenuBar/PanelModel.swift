@@ -501,12 +501,14 @@ final class PanelModel: ObservableObject {
             loginPipe?.send("fallback")
         case .colabCode:
             submitColabCode(draft)
-        case .relaunch(let row, _, let sessions):
+        case .relaunch(let row, let email, let sessions):
             // 只带上选了“重启”的会话。全部保持默认时就是只切换账号。
+            // --expect 带着提示里显示的邮箱：确认之前这个名字被改存成了别的登录，指令不切换。
             let chosen = sessions.filter { relaunchChoices.contains($0.token) }
             relaunchChoices = []
             run(
-                ["switch", "--", row.name, "--relaunch", "chosen"] + chosen.flatMap { ["--restart", $0.token] },
+                ["switch", "--", row.name, "--relaunch", "chosen", "--expect", email]
+                    + chosen.flatMap { ["--restart", $0.token] },
                 saying: text(.panelWorking)
             ) { $0.output + $0.errors }
         }
@@ -796,6 +798,7 @@ final class PanelModel: ObservableObject {
             || fresh.language != state.language || fresh.provider != state.provider
             || fresh.blockOldWriteback != state.blockOldWriteback
             || fresh.statusTelemetry != state.statusTelemetry
+            || fresh.relaunchSessions != state.relaunchSessions
     }
 
     private func tick() {

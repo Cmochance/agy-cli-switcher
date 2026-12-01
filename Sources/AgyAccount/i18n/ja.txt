@@ -899,3 +899,9 @@ Ghostty を操作する権限がありません
 
 [panelRelaunchSwitch]
 再起動
+
+[switchTargetChanged]
+%1 には現在 %2 が保存されており、先ほど表示した内容と違うため切り替えていません。
+
+[relaunchAccountChanged]
+確認中にアカウントが再び切り替えられたため、これらのセッションには触れていません。

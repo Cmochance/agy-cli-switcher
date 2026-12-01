@@ -899,3 +899,9 @@ Don't restart
 
 [panelRelaunchSwitch]
 Restart
+
+[switchTargetChanged]
+%1 now holds %2, not the account shown a moment ago, so nothing was switched.
+
+[relaunchAccountChanged]
+The account was switched again while asking, so none of these sessions were touched.

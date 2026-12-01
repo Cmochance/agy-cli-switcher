@@ -225,12 +225,20 @@ enum AgyRelaunchArguments {
         return Parsed(kept: unsafe ? nil : kept, hadResume: hadResume)
     }
 
-    static func commandLine(program: String, kept: [String], conversation: String?) -> String? {
+    // dataDirectory 不为空时，在命令前面加上 ANTIGRAVITY_CLI_DATA_DIR=<目录>：会话是带着这个环境变量启动的，
+    // 原来那个 shell 里没有它，不加的话重新打开的 agy 找不到这段对话。变量名不加引号，只给值加。
+    static func commandLine(program: String, kept: [String], conversation: String?, dataDirectory: String? = nil) -> String? {
         if let conversation, !isValidConversationID(conversation) {
             return nil
         }
         let words = [program] + kept + (conversation.map { ["--conversation=\($0)"] } ?? [])
         var quoted: [String] = []
+        if let dataDirectory {
+            guard let value = shellWord(dataDirectory) else {
+                return nil
+            }
+            quoted.append("ANTIGRAVITY_CLI_DATA_DIR=" + value)
+        }
         for word in words {
             guard let safe = shellWord(word) else {
                 return nil
@@ -388,9 +396,18 @@ enum RelaunchPlanner {
         guard matching.count == 1 else {
             return skip(.ghosttyPaneMissing)
         }
+        let defaultRoot = context.home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        let customRoot = root.flatMap { found in
+            found.standardizedFileURL.path == defaultRoot.standardizedFileURL.path ? nil : found.standardizedFileURL.path
+        }
         guard let kept = parsed.kept,
               let program = arguments.first,
-              let command = AgyRelaunchArguments.commandLine(program: program, kept: kept, conversation: conversation)
+              let command = AgyRelaunchArguments.commandLine(
+                  program: program,
+                  kept: kept,
+                  conversation: conversation,
+                  dataDirectory: customRoot
+              )
         else {
             return skip(.unsafeArguments)
         }

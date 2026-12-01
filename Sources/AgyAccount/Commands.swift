@@ -6,7 +6,7 @@ enum AccountCommandKind {
     case save(String, force: Bool, expecting: String?)
     case choose
     case add(handoff: Bool)
-    case change(String, RelaunchRequest)
+    case change(String, RelaunchRequest, expecting: String?)
     case next
     case refreshQuota(request: String?)
     case refreshQuotaDetached(request: String?)
@@ -122,8 +122,8 @@ struct AccountCommands {
             try choose()
         case .add(let handoff):
             try addFromCommand(handoff: handoff)
-        case .change(let name, let request):
-            try changeAccount(to: name, request: request)
+        case .change(let name, let request, let expecting):
+            try changeAccount(to: name, request: request, expecting: expecting)
         case .next:
             try changeAccount(to: nil, request: .decideHere)
         case .refreshQuota(let request):
@@ -1520,22 +1520,34 @@ private struct RelaunchReport {
     var becameBusy: [RelaunchCandidate] = []
     var skipped: [RelaunchSkip] = []
     var reverted: (from: String, to: String)?
+    var changed = false
 }
 
 // CHX-26：切换账号时一起切换还开着的 agy 会话。设置关着、Colab、或者目标和当前是同一个邮箱时，什么都不多做。
 extension AccountCommands {
     // 先问（不拿锁，什么都不改）；拿锁之后重新扫描，结束选中的会话，再写钥匙串，防止它们退出时把旧登录写回去；
     // 放开锁之后在原面板里重新打开。写钥匙串失败时，已经结束的会话仍然重新打开，用的是原来的登录。
-    fileprivate func changeAccount(to name: String?, request: RelaunchRequest) throws {
+    // expecting 是面板提问时显示的邮箱：确认之前这个名字被改存成了别的登录，就什么都不做。
+    fileprivate func changeAccount(to name: String?, request: RelaunchRequest, expecting: String? = nil) throws {
         var plan = try relaunchPlan(for: name, request: request)
         var report = RelaunchReport()
         var ended: [RelaunchCandidate] = []
         var failure: Error?
         try locked {
             let target = try plan?.targetName ?? name ?? upcomingName()
-            // 提问之后别的进程已经切到了这个邮箱：这次不会换钥匙串，也就不结束任何会话。
-            if let planned = plan, (try? captureLogin())?.meta.email == planned.targetEmail {
-                plan = nil
+            if let expecting {
+                let saved = try files.readSaved(checkName(target)).meta.email
+                guard saved == expecting else {
+                    throw AccountFailure(.switchTargetChanged, target, saved)
+                }
+            }
+            // 没有当前登录（比如 /logout 之后），切换本身就会失败，不能先把会话结束掉；
+            // 提问之后别的进程已经切到了这个邮箱，这次也不会换钥匙串。两种情况都不动任何会话。
+            if let planned = plan {
+                let live = (try? captureLogin())?.meta.email
+                if live == nil || live == planned.targetEmail {
+                    plan = nil
+                }
             }
             if let plan {
                 let result = relauncher.terminate(settle(plan, into: &report))
@@ -1582,6 +1594,13 @@ extension AccountCommands {
         }
         var ended: [RelaunchCandidate] = []
         try locked {
+            // 提问期间别的终端或面板又切换了账号：会话不管重启还是改回钥匙串都会和那次切换打架，一律不动。
+            guard (try? captureLogin())?.meta.email == newEmail else {
+                report.changed = true
+                report.kept = survey.candidates
+                report.skipped = survey.skipped
+                return
+            }
             let settled = settle(plan, into: &report)
             guard !settled.isEmpty else {
                 return
@@ -1601,7 +1620,7 @@ extension AccountCommands {
         }
         let targetName = try name.map { try checkName($0) } ?? upcomingName()
         let targetEmail = try files.readSaved(targetName).meta.email
-        guard (try? captureLogin())?.meta.email != targetEmail else {
+        guard let current = try? captureLogin(), current.meta.email != targetEmail else {
             return nil
         }
         let survey = relauncher.survey(askPermission: true)
@@ -1708,6 +1727,9 @@ extension AccountCommands {
     }
 
     private func speak(_ report: RelaunchReport) {
+        if report.changed {
+            stdout(text.line(.relaunchAccountChanged))
+        }
         if let reverted = report.reverted {
             stdout(text.line(.relaunchWritebackReverted, reverted.from, reverted.to))
         }

@@ -78,11 +78,17 @@ final class RelaunchTests: XCTestCase {
 
     func testSwitchParsesTheHiddenRelaunchFlags() throws {
         func change(_ arguments: [String]) throws -> (String, RelaunchRequest)? {
-            if case .change(let name, let request) = try parse(arguments) {
+            if case .change(let name, let request, _) = try parse(arguments) {
                 return (name, request)
             }
             return nil
         }
+        if case .change(_, .chosen([]), let expecting) = try parse(["switch", "--", "bob", "--relaunch", "chosen", "--expect", "bob@example.com"]) {
+            XCTAssertEqual(expecting, "bob@example.com")
+        } else {
+            XCTFail("--expect")
+        }
+        XCTAssertThrowsError(try parse(["switch", "bob", "--expect"]))
         XCTAssertEqual(try change(["switch", "bob"])?.1, .decideHere)
         XCTAssertEqual(try change(["switch", "--", "add"])?.0, "add")
         XCTAssertEqual(try change(["switch", "--", "bob", "--relaunch", "ask"])?.1, .ask)
@@ -298,6 +304,24 @@ final class RelaunchTests: XCTestCase {
             return XCTFail("nested")
         }
         XCTAssertEqual(deeper.shell.pid, 110)
+    }
+
+    // 会话是带着 ANTIGRAVITY_CLI_DATA_DIR 启动的：重新打开时把这个目录带上，不然找不到原来的对话。
+    func testACustomDataDirectoryTravelsWithTheCommand() {
+        let custom = "/home/me/work data/presence/\(conversationA).lock"
+        var context = context()
+        context.running = { _, root in
+            XCTAssertEqual(root.path, "/home/me/work data")
+            return false
+        }
+        guard case .candidate(let moved) = verdict(session(locks: [custom]), context) else {
+            return XCTFail("custom root")
+        }
+        XCTAssertEqual(moved.command, "ANTIGRAVITY_CLI_DATA_DIR='/home/me/work data' agy --conversation=\(conversationA)")
+        guard case .candidate(let usual) = verdict(session(), self.context()) else {
+            return XCTFail("default root")
+        }
+        XCTAssertFalse(usual.command.contains("ANTIGRAVITY_CLI_DATA_DIR"))
     }
 
     func testSessionsThatCannotBeRestartedAreSkippedWithAReason() {
@@ -718,6 +742,90 @@ final class RelaunchTests: XCTestCase {
         XCTAssertEqual(fixture.keychain.reads, reads)
         XCTAssertEqual(fixture.run(["relaunch", "maybe"]).code, 2)
         XCTAssertEqual(fixture.run(["colab", "relaunch"]).code, 2)
+    }
+
+    // 面板提问之后、确认之前，这个名字被改存成了别的登录：不切换，也不结束任何会话。
+    func testConfirmingAReplacedNameSwitchesNothing() throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        let idle = relaunchCandidate(203, .idle)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [idle])
+
+        let refused = fixture.run([
+            "switch", "--", "bob", "--relaunch", "chosen", "--expect", "carol@example.com", "--restart", idle.token,
+        ])
+        XCTAssertEqual(refused.code, 1)
+        XCTAssertTrue(refused.errors.contains("bob 现在保存的是 bob@example.com，和刚才看到的不一样，所以没有切换。"))
+        XCTAssertEqual(fixture.relauncher.terminated, [])
+        XCTAssertTrue(fixture.keychain.writes.isEmpty)
+
+        let confirmed = fixture.run([
+            "switch", "--", "bob", "--relaunch", "chosen", "--expect", "bob@example.com", "--restart", idle.token,
+        ])
+        XCTAssertEqual(confirmed.code, 0)
+        XCTAssertEqual(fixture.relauncher.terminated, [[idle]])
+    }
+
+    // /logout 之后没有当前登录，切换本身会失败：不能先把会话结束掉。
+    func testWithoutACurrentLoginNoSessionIsEnded() throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        let idle = relaunchCandidate(203, .idle)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [idle])
+        fixture.keychain.missing = true
+
+        let failed = fixture.run(["switch", "--", "bob", "--relaunch", "chosen", "--restart", idle.token])
+        XCTAssertNotEqual(failed.code, 0)
+        XCTAssertTrue(fixture.relauncher.asked.isEmpty)
+        XCTAssertEqual(fixture.relauncher.terminated, [])
+        XCTAssertEqual(fixture.relauncher.resumed, [])
+    }
+
+    // 新增账号提问期间，别处又切到了另一个账号：不结束会话，也不改回钥匙串。
+    func testAddingAnAccountBacksOffWhenTheAccountChangesDuringTheQuestion() throws {
+        let alice = makeBlob(email: "alice@example.com", refresh: "a")
+        let carol = makeBlob(email: "carol@example.com", refresh: "c")
+        let fixture = try Fixture(blob: alice)
+        defer { fixture.cleanup() }
+        XCTAssertEqual(fixture.run(["save", "alice"]).code, 0)
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [relaunchCandidate(203, .idle)])
+        fixture.terminal.isInteractive = true
+        fixture.terminal.lines = ["y"]
+        fixture.launcher.supply = {
+            fixture.keychain.blob = carol
+            fixture.keychain.missing = false
+        }
+        // 提问的那一刻，另一个终端把账号切回了 alice。
+        fixture.relauncher.onSurvey = { asking in
+            if asking {
+                fixture.keychain.blob = alice
+            }
+        }
+
+        let added = fixture.run(["switch", "add"])
+        XCTAssertEqual(added.code, 0, added.errors.joined(separator: "\n"))
+        XCTAssertTrue(added.output.contains("提问期间账号又被切换了，这些会话都没有动。"))
+        XCTAssertEqual(fixture.relauncher.terminated, [])
+        XCTAssertEqual(fixture.keychain.blob, alice)
+    }
+
+    // 面板开着时用命令行改了设置，重读之后齿轮里的开关要跟着变，不然点一下发出去的是同一个值。
+    @MainActor
+    func testPanelPicksUpARelaunchSettingChangedFromTheCommandLine() async throws {
+        let fixture = try twoAccounts()
+        defer { fixture.cleanup() }
+        let model = PanelModel(board: fixture.board, executable: "/somewhere/agy-cs", open: { _ in true })
+        XCTAssertFalse(model.state.relaunchSessions)
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        model.panelOpened()
+        for _ in 0 ..< 300 where !model.state.relaunchSessions {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(model.state.relaunchSessions)
+        model.panelClosed()
     }
 
     // MARK: 面板
