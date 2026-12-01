@@ -26,6 +26,7 @@ Commands
   stats [options]              Show local Antigravity usage overview, heatmap, and model health timeline
   session [<id>] [options]     Show session context window breakdown and live token speed telemetry
   statusbar [on|off]           Enable or disable live context and speed in the menu bar
+  relaunch [on|off]            Enable or disable switching agy sessions in Ghostty along with the account (asks per session; default is keep)
   language, lg                 Show the current language
   language <code>, lg <code>   Change the language
   help                         Show every command and what it does
@@ -772,3 +773,129 @@ Thinking tokens
 
 [panelRequestErrors]
 Requests / errors
+
+[relaunchUsage]
+Usage: agy-cs relaunch [on|off]
+
+[relaunchAntigravityOnly]
+Switching agy sessions along with the account is only supported for Antigravity, not Colab.
+
+[relaunchStatusOn]
+Switch agy sessions in Ghostty along with the account: on
+
+[relaunchStatusOff]
+Switch agy sessions in Ghostty along with the account: off
+
+[relaunchEnabled]
+Enabled switching agy sessions in Ghostty along with the account. You will be asked about each session; the default is not to switch it.
+
+[relaunchDisabled]
+Disabled switching agy sessions in Ghostty along with the account.
+
+[relaunchHint]
+Change: agy-cs relaunch on, or agy-cs relaunch off. Only Ghostty 1.4.0 or later is supported; sessions in other terminals are skipped.
+
+[relaunchPermissionGranted]
+Permission to control Ghostty is granted.
+
+[relaunchPermissionDenied]
+No permission to control Ghostty. Allow it in System Settings → Privacy & Security → Automation to switch sessions in Ghostty.
+
+[relaunchNeedsChoice]
+Before switching to %1 (%2), choose which agy sessions to switch along with it.
+
+[relaunchAskHeader]
+These agy sessions still use the previous account and can be switched to %1 as well:
+
+[relaunchAskItem]
+  %1. "%2"  %3  %4
+
+[relaunchAskQuestion]
+%1. Switch "%2" to the new account? [y/N]
+
+[relaunchStateRunning]
+Running
+
+[relaunchStateIdle]
+Idle
+
+[relaunchStateBlank]
+Blank
+
+[relaunchRunningWarning]
+Restarting interrupts the running task
+
+[relaunchResumed]
+"%1" switched to the new account in Ghostty and continues conversation %2
+
+[relaunchReopened]
+"%1" reopened in Ghostty with the new account
+
+[relaunchKept]
+"%1" was not switched and still uses the previous account
+
+[relaunchBecameBusy]
+"%1" just started a task, so it was not switched
+
+[relaunchSkipped]
+"%1" was skipped: %2
+
+[relaunchStuck]
+"%1" did not exit within 5 seconds and was skipped. After it exits, run: %2
+
+[relaunchShellNotReady]
+"%1" did not return to the shell prompt. Run it yourself: %2
+
+[relaunchTypingFailed]
+Could not type the command into Ghostty for "%1" (%2). Run it yourself: %3
+
+[relaunchSwitchFailed]
+The switch did not succeed. The sessions that were closed were reopened with the previous login.
+
+[relaunchWritebackReverted]
+An old session wrote %1 back to the keychain when it exited; changed it back to %2.
+
+[relaunchSkipNotInteractive]
+not an interactive session
+
+[relaunchSkipLaunchedHere]
+the switch was started from this session
+
+[relaunchSkipBackground]
+the session is in the background or suspended
+
+[relaunchSkipNoConversation]
+could not tell the conversation ID
+
+[relaunchSkipNotInShell]
+not started from an interactive shell
+
+[relaunchSkipNotInGhostty]
+not running in Ghostty
+
+[relaunchSkipGhosttyTooOld]
+needs Ghostty 1.4.0 or later
+
+[relaunchSkipGhosttyScriptingOff]
+AppleScript is turned off in Ghostty (macos-applescript)
+
+[relaunchSkipGhosttyNotPermitted]
+no permission to control Ghostty
+
+[relaunchSkipGhosttyPaneMissing]
+could not find its Ghostty pane
+
+[relaunchSkipUnsafeArguments]
+its launch arguments cannot be restored safely
+
+[panelRelaunchToggle]
+Switch agy sessions in Ghostty along with the account
+
+[panelRelaunchTitle]
+Switching to %1: choose the sessions to restart
+
+[panelRelaunchKeep]
+Don't restart
+
+[panelRelaunchSwitch]
+Restart

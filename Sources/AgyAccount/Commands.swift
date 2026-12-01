@@ -6,7 +6,7 @@ enum AccountCommandKind {
     case save(String, force: Bool, expecting: String?)
     case choose
     case add(handoff: Bool)
-    case change(String)
+    case change(String, RelaunchRequest)
     case next
     case refreshQuota(request: String?)
     case refreshQuotaDetached(request: String?)
@@ -32,6 +32,8 @@ enum AccountCommandKind {
     )
     case statusBarStatus
     case statusBarSet(Bool)
+    case relaunchStatus
+    case relaunchSet(Bool)
     case help
     case languageShow
     case languageSet(String)
@@ -60,6 +62,7 @@ struct AccountCommands {
     var signer: (any ColabSigning)? = nil
     var environment: [String: String] = ProcessInfo.processInfo.environment
     var clock: () -> Date = Date.init
+    var relauncher: any SessionRelaunching = NoopSessionRelauncher()
     var text: Localizer
     var stdout: (String) -> Void
     var stderr: (String) -> Void
@@ -119,10 +122,10 @@ struct AccountCommands {
             try choose()
         case .add(let handoff):
             try addFromCommand(handoff: handoff)
-        case .change(let name):
-            try locked { try switchTo(name) }
+        case .change(let name, let request):
+            try changeAccount(to: name, request: request)
         case .next:
-            try locked { try next() }
+            try changeAccount(to: nil, request: .decideHere)
         case .refreshQuota(let request):
             try refreshQuota(request: request)
         case .refreshQuotaDetached(let request):
@@ -162,6 +165,10 @@ struct AccountCommands {
             try statusBarStatus()
         case .statusBarSet(let enabled):
             try statusBarSet(enabled)
+        case .relaunchStatus:
+            try relaunchStatus()
+        case .relaunchSet(let enabled):
+            try relaunchSet(enabled)
         case .help:
             stdout(text.line(.help))
         case .languageShow:
@@ -218,7 +225,7 @@ struct AccountCommands {
                 stderr(text.line(.menuBadChoice))
                 continue
             }
-            try locked { try switchTo(others[index]) }
+            try changeAccount(to: others[index], request: .decideHere)
             try launchToolIfNeeded()
             return
         }
@@ -343,7 +350,7 @@ struct AccountCommands {
     // 从移开钥匙串那一项到新登录存好（或者原来的登录写回去）一直拿着锁：这段时间钥匙串是空的或者是还没存的新登录，
     // 别的进程不能切换，面板的自动保存也不能抢在前面把新登录存掉。重新启动 agy 之前放开。
     private func addAccount() throws {
-        let (name, observed, notices, guardedPIDs): (String, ObservedLogin, [ProviderNotice], [Int]) = try locked {
+        let (name, observed, notices, guardedPIDs, previousEmail): (String, ObservedLogin, [ProviderNotice], [Int], String?) = try locked {
             let snapshot = try captureLogin()
             var previousNames: [String] = []
             if let snapshot {
@@ -386,7 +393,7 @@ struct AccountCommands {
                     targetEmail: login.meta.email,
                     previousEmail: snapshot?.meta.email
                 )
-                return (name, login, notices, guarded)
+                return (name, login, notices, guarded, snapshot?.meta.email)
             } catch {
                 if let snapshot {
                     try keychain.writeBlob(snapshot.blob)
@@ -407,6 +414,7 @@ struct AccountCommands {
             reportOtherAgyIfNeeded()
         }
         refresher.startDetached()
+        try relaunchAfterAdd(newBlob: observed.blob, newEmail: observed.meta.email, previousEmail: previousEmail)
         try launchToolIfNeeded()
     }
 
@@ -883,7 +891,8 @@ struct AccountCommands {
         }
     }
 
-    private func switchTo(_ name: String) throws {
+    // relaunching 表示这次切换一起处理了还开着的 agy 会话：会话全都重新打开了时，不再提示“退出已打开的 agy”。
+    private func switchTo(_ name: String, relaunching: Bool = false) throws {
         let checked = try checkName(name)
         let target = try files.readSaved(checked)
         let (currentBlob, current) = try readKeychainLogin()
@@ -937,7 +946,7 @@ struct AccountCommands {
                 stdout(text.line(.agyGuardedRunning, guardedPIDs.map(String.init).joined(separator: ", ")))
                 stdout(text.line(.reopenAgy))
                 guarder.startDetached()
-            } else {
+            } else if !relaunching || !processes.runningAgyPIDs().isEmpty {
                 reportOtherAgy()
                 stdout(text.line(.reopenAgy))
             }
@@ -945,7 +954,8 @@ struct AccountCommands {
         refresher.startDetached()
     }
 
-    private func next() throws {
+    // next 要切到的名字。只读记录和钥匙串，不改任何东西：设置开着时，拿锁之前先用它确定要问的是哪个邮箱。
+    private func upcomingName() throws -> String {
         let names = profile.names()
         guard names.count >= 2 else {
             throw AccountFailure(.needTwoAccounts)
@@ -978,7 +988,7 @@ struct AccountCommands {
                 throw AccountFailure(.sameEmailOnly)
             }
         }
-        try switchTo(upcoming)
+        return upcoming
     }
 
     private func remove(_ name: String, force: Bool, expecting: String?) throws {
@@ -1483,5 +1493,256 @@ struct AccountCommands {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(value)
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+enum RelaunchRequest: Equatable {
+    // 命令行：交互终端里逐个问，非交互时全部不切换。
+    case decideHere
+    // 面板第一次：有会话可以一起切换时什么都不改，以 relaunchNeedsChoice 退出，面板据此提问。
+    case ask
+    // 面板确认之后：用户选了切换的会话的令牌。
+    case chosen([String])
+}
+
+private struct RelaunchPlan {
+    // 用户选了切换的会话，以及当时显示的状态。
+    var decisions: [TrackedProcess: RelaunchSessionState]
+}
+
+private struct RelaunchReport {
+    var restarted: [RelaunchResult] = []
+    var stuck: [RelaunchCandidate] = []
+    var kept: [RelaunchCandidate] = []
+    var becameBusy: [RelaunchCandidate] = []
+    var skipped: [RelaunchSkip] = []
+    var reverted: (from: String, to: String)?
+}
+
+// CHX-26：切换账号时一起切换还开着的 agy 会话。设置关着、Colab、或者目标和当前是同一个邮箱时，什么都不多做。
+extension AccountCommands {
+    // 先问（不拿锁，什么都不改）；拿锁之后重新扫描，结束选中的会话，再写钥匙串，防止它们退出时把旧登录写回去；
+    // 放开锁之后在原面板里重新打开。写钥匙串失败时，已经结束的会话仍然重新打开，用的是原来的登录。
+    fileprivate func changeAccount(to name: String?, request: RelaunchRequest) throws {
+        let plan = try relaunchPlan(for: name, request: request)
+        var report = RelaunchReport()
+        var ended: [RelaunchCandidate] = []
+        var failure: Error?
+        try locked {
+            let target = try name ?? upcomingName()
+            if let plan {
+                let result = relauncher.terminate(settle(plan, into: &report))
+                ended = result.exited
+                report.stuck = result.stuck
+            }
+            do {
+                try switchTo(target, relaunching: plan != nil)
+            } catch {
+                guard !ended.isEmpty || !report.stuck.isEmpty else {
+                    throw error
+                }
+                failure = error
+            }
+        }
+        guard plan != nil else {
+            return
+        }
+        report.restarted = relauncher.resume(ended)
+        speak(report)
+        if let failure {
+            stderr(text.line(.relaunchSwitchFailed))
+            throw failure
+        }
+    }
+
+    // 新增账号时钥匙串已经换成了新登录，这里只问还开着的会话要不要一起切换。
+    fileprivate func relaunchAfterAdd(newBlob: String, newEmail: String, previousEmail: String?) throws {
+        guard provider == .antigravity, profile.relaunchSessionsEnabled(), previousEmail != newEmail else {
+            return
+        }
+        let survey = relauncher.survey(askPermission: true)
+        let plan = RelaunchPlan(decisions: try decide(survey.candidates, name: "", email: newEmail, request: .decideHere))
+        var report = RelaunchReport()
+        guard !plan.decisions.isEmpty else {
+            report.kept = survey.candidates
+            report.skipped = survey.skipped
+            speak(report)
+            return
+        }
+        var ended: [RelaunchCandidate] = []
+        try locked {
+            let settled = settle(plan, into: &report)
+            guard !settled.isEmpty else {
+                return
+            }
+            let result = relauncher.terminate(settled)
+            ended = result.exited
+            report.stuck = result.stuck
+            report.reverted = revertWriteback(to: newBlob, email: newEmail)
+        }
+        report.restarted = relauncher.resume(ended)
+        speak(report)
+    }
+
+    private func relaunchPlan(for name: String?, request: RelaunchRequest) throws -> RelaunchPlan? {
+        guard provider == .antigravity, profile.relaunchSessionsEnabled() else {
+            return nil
+        }
+        let targetName = try name.map { try checkName($0) } ?? upcomingName()
+        let targetEmail = try files.readSaved(targetName).meta.email
+        guard (try? captureLogin())?.meta.email != targetEmail else {
+            return nil
+        }
+        let survey = relauncher.survey(askPermission: true)
+        return RelaunchPlan(decisions: try decide(survey.candidates, name: targetName, email: targetEmail, request: request))
+    }
+
+    // 默认全部不切换：只有用户明确选了切换的会话才会被结束。
+    private func decide(
+        _ candidates: [RelaunchCandidate],
+        name: String,
+        email: String,
+        request: RelaunchRequest
+    ) throws -> [TrackedProcess: RelaunchSessionState] {
+        guard !candidates.isEmpty else {
+            return [:]
+        }
+        switch request {
+        case .ask:
+            throw AccountFailure(
+                .relaunchNeedsChoice,
+                argumentList: RelaunchPromptDetails.encode(name: name, email: email, candidates: candidates)
+            )
+        case .chosen(let tokens):
+            var chosen: [TrackedProcess: RelaunchSessionState] = [:]
+            for token in tokens.compactMap(RelaunchToken.init) {
+                chosen[token.process] = token.state
+            }
+            return chosen
+        case .decideHere:
+            guard terminal.isInteractive else {
+                return [:]
+            }
+            stdout(text.line(.relaunchAskHeader, email))
+            for (offset, candidate) in candidates.enumerated() {
+                stdout(text.line(
+                    .relaunchAskItem,
+                    String(offset + 1),
+                    candidate.label,
+                    relaunchStateText(candidate.state),
+                    candidate.directory
+                ))
+            }
+            var chosen: [TrackedProcess: RelaunchSessionState] = [:]
+            for (offset, candidate) in candidates.enumerated() {
+                stdout(text.line(.relaunchAskQuestion, String(offset + 1), candidate.label))
+                guard let answer = terminal.readLine() else {
+                    break
+                }
+                if ["y", "yes"].contains(answer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                    chosen[candidate.process] = candidate.state
+                }
+            }
+            return chosen
+        }
+    }
+
+    // 拿着锁重新扫描一次，以这次为准。显示时不是运行中、现在却在运行的不重启；选择之后才出现的会话一律不切换。
+    private func settle(_ plan: RelaunchPlan, into report: inout RelaunchReport) -> [RelaunchCandidate] {
+        let survey = relauncher.survey(askPermission: false)
+        report.skipped = survey.skipped
+        var restart: [RelaunchCandidate] = []
+        for candidate in survey.candidates {
+            guard let shown = plan.decisions[candidate.process] else {
+                report.kept.append(candidate)
+                continue
+            }
+            if candidate.state == .running, shown != .running {
+                report.becameBusy.append(candidate)
+                continue
+            }
+            restart.append(candidate)
+        }
+        return restart
+    }
+
+    // 旧会话退出时可能把它的登录写回钥匙串（CHX-13）。只在钥匙串仍是刚才读到的那一份时才改回去。
+    private func revertWriteback(to blob: String, email: String) -> (from: String, to: String)? {
+        guard let current = try? keychain.readBlob(), current != blob,
+              let meta = try? decodeKeychainBlob(current), meta.email != email,
+              (try? keychain.restoreBlob(blob, ifCurrentEquals: current)) == true
+        else {
+            return nil
+        }
+        _ = files.clearQuotaCache()
+        profile.recordAccountTimeline(email: email)
+        return (meta.email, email)
+    }
+
+    private func relaunchStateText(_ state: RelaunchSessionState) -> String {
+        switch state {
+        case .running:
+            return text.line(.relaunchStateRunning) + " · " + text.line(.relaunchRunningWarning)
+        case .idle:
+            return text.line(.relaunchStateIdle)
+        case .blank:
+            return text.line(.relaunchStateBlank)
+        }
+    }
+
+    private func speak(_ report: RelaunchReport) {
+        if let reverted = report.reverted {
+            stdout(text.line(.relaunchWritebackReverted, reverted.from, reverted.to))
+        }
+        for result in report.restarted {
+            let candidate = result.candidate
+            switch result.outcome {
+            case .resumed:
+                if let conversation = candidate.conversationID {
+                    stdout(text.line(.relaunchResumed, candidate.label, String(conversation.prefix(8))))
+                } else {
+                    stdout(text.line(.relaunchReopened, candidate.label))
+                }
+            case .shellNotReady:
+                stderr(text.line(.relaunchShellNotReady, candidate.label, candidate.command))
+            case .typingFailed(let detail):
+                stderr(text.line(.relaunchTypingFailed, candidate.label, detail, candidate.command))
+            }
+        }
+        for candidate in report.stuck {
+            stderr(text.line(.relaunchStuck, candidate.label, candidate.command))
+        }
+        for candidate in report.becameBusy {
+            stdout(text.line(.relaunchBecameBusy, candidate.label))
+        }
+        for candidate in report.kept {
+            stdout(text.line(.relaunchKept, candidate.label))
+        }
+        for skip in report.skipped {
+            stdout(text.line(.relaunchSkipped, skip.label, text.line(skip.reason.key)))
+        }
+    }
+
+    fileprivate func relaunchStatus() throws {
+        try relaunchProviderOnly()
+        stdout(text.line(profile.relaunchSessionsEnabled() ? .relaunchStatusOn : .relaunchStatusOff))
+        stdout(text.line(.relaunchHint))
+    }
+
+    // 开启时如果 Ghostty 正在运行，顺带请求一次控制它的权限，免得第一次切换时才弹授权窗口。
+    fileprivate func relaunchSet(_ enabled: Bool) throws {
+        try relaunchProviderOnly()
+        try profile.setRelaunchSessions(enabled)
+        stdout(text.line(enabled ? .relaunchEnabled : .relaunchDisabled))
+        guard enabled, let permission = relauncher.requestPermission() else {
+            return
+        }
+        stdout(text.line(permission == .granted ? .relaunchPermissionGranted : .relaunchPermissionDenied))
+    }
+
+    private func relaunchProviderOnly() throws {
+        guard provider == .antigravity else {
+            throw UsageFailure(.relaunchAntigravityOnly)
+        }
     }
 }

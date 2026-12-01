@@ -335,6 +335,15 @@ struct PanelView: View {
                             Text(model.text(.panelStatusBarToggle))
                         }
                     }
+                    Button {
+                        model.toggleRelaunchSessions()
+                    } label: {
+                        if model.state.relaunchSessions {
+                            Label(model.text(.panelRelaunchToggle), systemImage: "checkmark")
+                        } else {
+                            Text(model.text(.panelRelaunchToggle))
+                        }
+                    }
                 }
                 Menu(model.text(.panelLanguage)) {
                     ForEach(AccountBoard.languages, id: \.code) { language in
@@ -515,6 +524,13 @@ private struct PromptView: View {
     @ObservedObject var model: PanelModel
     @FocusState private var typing: Bool
 
+    private var isRelaunch: Bool {
+        if case .relaunch = prompt {
+            return true
+        }
+        return false
+    }
+
     private var title: String {
         switch prompt {
         case .save:
@@ -531,12 +547,14 @@ private struct PromptView: View {
             return model.text(.panelColabWaiting)
         case .colabCode:
             return model.text(.panelColabCodePrompt)
+        case .relaunch(_, let email, _):
+            return model.text(.panelRelaunchTitle, email)
         }
     }
 
     private var confirmLabel: TextKey {
         switch prompt {
-        case .save, .rename, .colabCode:
+        case .save, .rename, .colabCode, .relaunch:
             return .panelConfirm
         case .replace:
             return .panelReplaceNow
@@ -558,12 +576,24 @@ private struct PromptView: View {
                     .onSubmit { model.confirm() }
                     .onAppear { typing = true }
             }
+            if case .relaunch(_, _, let sessions) = prompt {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(sessions.enumerated()), id: \.element.id) { offset, session in
+                        if offset > 0 {
+                            Divider()
+                        }
+                        RelaunchSessionRow(session: session, model: model)
+                    }
+                }
+            }
             HStack(spacing: 8) {
                 Spacer()
-                Button(model.text(.panelCancel)) {
-                    model.cancel()
+                if !isRelaunch {
+                    Button(model.text(.panelCancel)) {
+                        model.cancel()
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
-                .keyboardShortcut(.cancelAction)
                 Button(model.text(confirmLabel)) {
                     model.confirm()
                 }
@@ -571,5 +601,65 @@ private struct PromptView: View {
             }
         }
         .padding(10)
+    }
+}
+
+// relaunch 提示里的一行：显示名、状态和目录，后面是“不重启 | 重启”，默认不重启。
+private struct RelaunchSessionRow: View {
+    var session: RelaunchPromptItem
+    @ObservedObject var model: PanelModel
+
+    private var stateText: String {
+        switch session.state {
+        case .running:
+            return model.text(.relaunchStateRunning)
+        case .idle:
+            return model.text(.relaunchStateIdle)
+        case .blank:
+            return model.text(.relaunchStateBlank)
+        }
+    }
+
+    private var switching: Binding<Bool> {
+        Binding(
+            get: { model.relaunchChoices.contains(session.token) },
+            set: { model.setRelaunchChoice(session.token, switching: $0) }
+        )
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.label)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 6) {
+                    Text(stateText)
+                        .foregroundStyle(session.state == .running ? Color.orange : Color.secondary)
+                    if !session.directory.isEmpty {
+                        Text(session.directory)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .font(.caption)
+                if session.state == .running {
+                    Text(model.text(.relaunchRunningWarning))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 4)
+            Picker("", selection: switching) {
+                Text(model.text(.panelRelaunchKeep)).tag(false)
+                Text(model.text(.panelRelaunchSwitch)).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        .padding(.vertical, 6)
     }
 }

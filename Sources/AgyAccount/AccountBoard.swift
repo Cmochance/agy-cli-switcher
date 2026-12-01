@@ -37,6 +37,7 @@ public struct BoardState {
     public var quotaDue: Bool = false
     // 面板自动启动的查询最后一次记下的编号（usage-status.json 的 last_request）。面板看到自己的编号就知道那一次结束了。
     public var quotaReceipt: String? = nil
+    public var relaunchSessions: Bool = false
 }
 
 public struct ActionOutcome {
@@ -97,7 +98,8 @@ public struct AccountBoard: @unchecked Sendable {
                 blockOldWriteback: provider == .antigravity ? profile.blockOldWritebackEnabled() : false,
                 statusTelemetry: provider == .antigravity ? profile.statusTelemetryEnabled() : false,
                 quotaDue: listed?.quotaDue ?? false,
-                quotaReceipt: receipt
+                quotaReceipt: receipt,
+                relaunchSessions: provider == .antigravity ? profile.relaunchSessionsEnabled() : false
             )
         }
         do {

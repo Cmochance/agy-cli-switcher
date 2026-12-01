@@ -1422,6 +1422,7 @@ final class Fixture {
     let usage = ScriptedUsage()
     let refresher = ScriptedRefresher()
     let guarder = ScriptedGuardStarter()
+    let relauncher = ScriptedRelauncher()
     var stateWait: TimeInterval = 5
     var colab: ProviderServices?
     var environment: [String: String] = [:]
@@ -1482,7 +1483,8 @@ final class Fixture {
             guarder: guarder,
             stateWait: stateWait,
             colab: colab,
-            environment: environment
+            environment: environment,
+            relauncher: relauncher
         ))
     }
 
@@ -1502,6 +1504,7 @@ final class Fixture {
             guarder: guarder,
             colab: colab,
             environment: environment,
+            relauncher: relauncher,
             stdout: { capture.output.append($0) },
             stderr: { capture.errors.append($0) }
         )

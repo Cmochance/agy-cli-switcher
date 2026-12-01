@@ -309,6 +309,48 @@ public enum TextKey: String, CaseIterable {
     case panelHeatmapCost
     case panelThinkingTokens
     case panelRequestErrors
+    case relaunchUsage
+    case relaunchAntigravityOnly
+    case relaunchStatusOn
+    case relaunchStatusOff
+    case relaunchEnabled
+    case relaunchDisabled
+    case relaunchHint
+    case relaunchPermissionGranted
+    case relaunchPermissionDenied
+    case relaunchNeedsChoice
+    case relaunchAskHeader
+    case relaunchAskItem
+    case relaunchAskQuestion
+    case relaunchStateRunning
+    case relaunchStateIdle
+    case relaunchStateBlank
+    case relaunchRunningWarning
+    case relaunchResumed
+    case relaunchReopened
+    case relaunchKept
+    case relaunchBecameBusy
+    case relaunchSkipped
+    case relaunchStuck
+    case relaunchShellNotReady
+    case relaunchTypingFailed
+    case relaunchSwitchFailed
+    case relaunchWritebackReverted
+    case relaunchSkipNotInteractive
+    case relaunchSkipLaunchedHere
+    case relaunchSkipBackground
+    case relaunchSkipNoConversation
+    case relaunchSkipNotInShell
+    case relaunchSkipNotInGhostty
+    case relaunchSkipGhosttyTooOld
+    case relaunchSkipGhosttyScriptingOff
+    case relaunchSkipGhosttyNotPermitted
+    case relaunchSkipGhosttyPaneMissing
+    case relaunchSkipUnsafeArguments
+    case panelRelaunchToggle
+    case panelRelaunchTitle
+    case panelRelaunchKeep
+    case panelRelaunchSwitch
 }
 
 struct AccountFailure: Error, Equatable {
@@ -318,6 +360,11 @@ struct AccountFailure: Error, Equatable {
     init(_ key: TextKey, _ arguments: String...) {
         self.key = key
         self.arguments = arguments
+    }
+
+    init(_ key: TextKey, argumentList: [String]) {
+        self.key = key
+        self.arguments = argumentList
     }
 }
 

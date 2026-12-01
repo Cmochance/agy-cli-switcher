@@ -31,6 +31,8 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>When you choose to, Agy Switcher closes agy sessions in Ghostty and reopens them in the same pane with the account you switched to.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

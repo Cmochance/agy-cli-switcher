@@ -17,12 +17,14 @@ enum PanelPrompt: Equatable {
     case removeLastCopy(AccountRow)
     case colabWaiting
     case colabCode
+    // 切换到 row 之前，选哪些还开着的 agy 会话一起切换。没有取消按钮：确认之前关掉面板就是不切换。
+    case relaunch(row: AccountRow, email: String, sessions: [RelaunchPromptItem])
 
     var needsText: Bool {
         switch self {
         case .save, .rename, .colabCode:
             return true
-        case .replace, .remove, .removeLastCopy, .colabWaiting:
+        case .replace, .remove, .removeLastCopy, .colabWaiting, .relaunch:
             return false
         }
     }
@@ -93,6 +95,8 @@ final class PanelModel: ObservableObject {
         }
     }
     @Published private(set) var prompt: PanelPrompt?
+    // relaunch 提示里选了“重启”的会话的令牌。默认都不重启。
+    @Published private(set) var relaunchChoices: Set<String> = []
     @Published private(set) var loggingIn = false {
         // Colab 登录等浏览器期间不自动启动额度查询。记进 PanelVisits，后台队列交出查询进程之前在同一把锁里看到它。
         didSet {
@@ -355,11 +359,34 @@ final class PanelModel: ObservableObject {
     }
 
     // 当前账号那几行也能点：同一个登录存了几个名字时，点另一个名字把它记成当前项。
+    // Antigravity 带着 --relaunch ask：设置开着、并且有会话可以一起切换时，指令什么都不改，退出后这里改成提问。
     func switchTo(_ row: AccountRow) {
         guard !loggingIn else {
             return
         }
-        run(["switch", "--", row.name], saying: text(.panelWorking)) { $0.output + $0.errors }
+        guard provider == .antigravity else {
+            run(["switch", "--", row.name], saying: text(.panelWorking)) { $0.output + $0.errors }
+            return
+        }
+        relaunchChoices = []
+        run(
+            ["switch", "--", row.name, "--relaunch", "ask"],
+            saying: text(.panelWorking),
+            retry: { outcome in
+                guard outcome.failure == .relaunchNeedsChoice, let asked = RelaunchPromptDetails.decode(outcome.details) else {
+                    return nil
+                }
+                return .relaunch(row: row, email: asked.email, sessions: asked.items)
+            }
+        ) { $0.output + $0.errors }
+    }
+
+    func setRelaunchChoice(_ token: String, switching: Bool) {
+        if switching {
+            relaunchChoices.insert(token)
+        } else {
+            relaunchChoices.remove(token)
+        }
     }
 
     // 拖动一行松手之后调用。先在面板上把这一行放到新位置，再执行 move 把顺序记下来；不显示“正在处理”。
@@ -379,6 +406,14 @@ final class PanelModel: ObservableObject {
 
     func setLanguage(_ code: String) {
         run(["language", code], saying: text(.panelWorking)) { $0.succeeded ? Array($0.output.suffix(1)) : $0.errors }
+    }
+
+    func toggleRelaunchSessions() {
+        guard provider == .antigravity else {
+            return
+        }
+        let next = state.relaunchSessions ? "off" : "on"
+        run(["relaunch", next], saying: text(.panelWorking)) { $0.output + $0.errors }
     }
 
     func toggleBlockOldWriteback() {
@@ -466,6 +501,14 @@ final class PanelModel: ObservableObject {
             loginPipe?.send("fallback")
         case .colabCode:
             submitColabCode(draft)
+        case .relaunch(let row, _, let sessions):
+            // 只带上选了“重启”的会话。全部保持默认时就是只切换账号。
+            let chosen = sessions.filter { relaunchChoices.contains($0.token) }
+            relaunchChoices = []
+            run(
+                ["switch", "--", row.name, "--relaunch", "chosen"] + chosen.flatMap { ["--restart", $0.token] },
+                saying: text(.panelWorking)
+            ) { $0.output + $0.errors }
         }
     }
 

@@ -522,6 +522,30 @@ final class AntigravityDatabaseReader {
         return rc == SQLITE_DONE ? records : [:]
     }
 
+    // 最近 limit 步的 status，按 idx 从新到旧。会话库读不出来、没有 steps 表或 status 列时返回 nil。
+    func recentStepStatuses(at dbURL: URL, limit: Int) -> [Int]? {
+        guard FileManager.default.fileExists(atPath: dbURL.path),
+              let db = Self.openReadOnlyDatabase(at: dbURL)
+        else {
+            return nil
+        }
+        defer { sqlite3_close_v2(db) }
+        guard let columns = Self.tableColumns(db, table: "steps"), columns.contains("idx"), columns.contains("status"),
+              let stmt = Self.prepare(db, "SELECT status FROM steps ORDER BY idx DESC LIMIT ?")
+        else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, Int64(limit))
+        var statuses: [Int] = []
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            statuses.append(Int(sqlite3_column_int64(stmt, 0)))
+            rc = sqlite3_step(stmt)
+        }
+        return rc == SQLITE_DONE ? statuses : nil
+    }
+
     func readConversationChildren(at summariesDB: URL) -> [String: [String]] {
         guard FileManager.default.fileExists(atPath: summariesDB.path),
               let db = Self.openReadOnlyDatabase(at: summariesDB)
