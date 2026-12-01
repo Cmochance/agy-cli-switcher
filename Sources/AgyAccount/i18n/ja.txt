@@ -26,6 +26,7 @@ Antigravity CLI のアカウントを切り替えます。
   stats [オプション]           ローカルの Antigravity 使用量概要、ヒートマップ、モデル健全性を表示します
   session [<ID>] [オプション]  セッションのコンテキスト内訳とトークン生成速度を表示します
   statusbar [on|off]           メニューバーでのコンテキスト・速度の常時表示を切り替えます
+  relaunch [on|off]            アカウント切り替え時に Ghostty の agy セッションも切り替えるかを設定します（セッションごとに確認、既定は切り替えない）
   language, lg                 現在の言語を表示します
   language <コード>, lg <コード>  言語を切り替えます
   help                         すべてのコマンドと機能を表示します
@@ -772,3 +773,138 @@ CLI
 
 [panelRequestErrors]
 リクエスト / エラー
+
+[relaunchUsage]
+使い方: agy-cs relaunch [on|off]
+
+[relaunchAntigravityOnly]
+アカウント切り替え時の agy セッション切り替えは Antigravity のみ対応しており、Colab では使えません。
+
+[relaunchStatusOn]
+アカウント切り替え時に Ghostty の agy セッションも切り替え: オン
+
+[relaunchStatusOff]
+アカウント切り替え時に Ghostty の agy セッションも切り替え: オフ
+
+[relaunchEnabled]
+アカウント切り替え時に Ghostty の agy セッションも切り替えるようにしました。切り替えのたびにセッションごとに確認します。既定では切り替えません。
+
+[relaunchDisabled]
+アカウント切り替え時に Ghostty の agy セッションを切り替えないようにしました。
+
+[relaunchHint]
+切り替え: agy-cs relaunch on または agy-cs relaunch off。Ghostty 1.4.0 以降のみ対応で、ほかのターミナルのセッションはスキップします。
+
+[relaunchPermissionGranted]
+Ghostty を操作する権限があります。
+
+[relaunchPermissionDenied]
+Ghostty を操作する権限がありません。「システム設定 → プライバシーとセキュリティ → オートメーション」で許可すると、Ghostty のセッションを切り替えられます。
+
+[relaunchNeedsChoice]
+%1（%2）に切り替える前に、一緒に切り替える agy セッションを選んでください。
+
+[relaunchAskHeader]
+次の agy セッションは以前のアカウントのままです。%1 に一緒に切り替えられます:
+
+[relaunchAskItem]
+  %1. 「%2」  %3  %4
+
+[relaunchAskQuestion]
+%1. 「%2」を新しいアカウントに切り替えますか？[y/N]
+
+[relaunchStateRunning]
+実行中
+
+[relaunchStateIdle]
+待機中
+
+[relaunchStateBlank]
+未使用
+
+[relaunchRunningWarning]
+再起動すると実行中のタスクが中断されます
+
+[relaunchResumed]
+「%1」を Ghostty で新しいアカウントに切り替え、会話 %2 を続けています
+
+[relaunchReopened]
+「%1」を Ghostty で新しいアカウントで開き直しました
+
+[relaunchKept]
+「%1」は切り替えていません。以前のアカウントのままです
+
+[relaunchBecameBusy]
+「%1」はタスクを始めたばかりのため、切り替えていません
+
+[relaunchSkipped]
+「%1」はスキップしました: %2
+
+[relaunchStuck]
+「%1」は 5 秒以内に終了しなかったためスキップしました。終了後に次を実行できます: %2
+
+[relaunchShellNotReady]
+「%1」はシェルのプロンプトに戻りませんでした。手動で実行できます: %2
+
+[relaunchTypingFailed]
+「%1」の Ghostty へコマンドを入力できませんでした（%2）。手動で実行できます: %3
+
+[relaunchSwitchFailed]
+切り替えに失敗しました。終了したセッションは以前のログインで開き直しました。
+
+[relaunchWritebackReverted]
+終了した旧セッションがキーチェーンを %1 に書き戻したため、%2 に戻しました。
+
+[relaunchSkipNotInteractive]
+対話型セッションではありません
+
+[relaunchSkipLaunchedHere]
+このセッションから切り替えを実行しています
+
+[relaunchSkipBackground]
+セッションがバックグラウンドか一時停止中です
+
+[relaunchSkipNoConversation]
+会話 ID を特定できません
+
+[relaunchSkipNotInShell]
+対話型シェルから起動されていません
+
+[relaunchSkipNotInGhostty]
+Ghostty で実行されていません
+
+[relaunchSkipGhosttyTooOld]
+Ghostty 1.4.0 以降が必要です
+
+[relaunchSkipGhosttyScriptingOff]
+Ghostty の AppleScript がオフです（macos-applescript）
+
+[relaunchSkipGhosttyNotPermitted]
+Ghostty を操作する権限がありません
+
+[relaunchSkipGhosttyPaneMissing]
+対応する Ghostty のペインが見つかりません
+
+[relaunchSkipUnsafeArguments]
+起動引数を安全に復元できません
+
+[panelRelaunchToggle]
+アカウント切り替え時に Ghostty の agy セッションも切り替える
+
+[panelRelaunchTitle]
+%1 に切り替えます: 再起動するセッションを選んでください
+
+[panelRelaunchKeep]
+再起動しない
+
+[panelRelaunchSwitch]
+再起動
+
+[switchTargetChanged]
+%1 には現在 %2 が保存されており、先ほど表示した内容と違うため切り替えていません。
+
+[relaunchAccountChanged]
+確認中にアカウントが再び切り替えられたため、これらのセッションには触れていません。
+
+[relaunchRevertFailed]
+終了した旧セッションがキーチェーンを %1 に書き戻し、%2 に戻せませんでした。もう一度切り替えてください。

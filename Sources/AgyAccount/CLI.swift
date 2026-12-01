@@ -27,6 +27,7 @@ struct CommandServices {
     var colab: ProviderServices? = nil
     var environment: [String: String] = ProcessInfo.processInfo.environment
     var clock: () -> Date = Date.init
+    var relauncher: any SessionRelaunching = NoopSessionRelauncher()
 
     static func system(terminal: any LineReading, provider: AccountProvider = .antigravity) -> CommandServices {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -51,7 +52,8 @@ struct CommandServices {
                 usage: CloudCodeUsage(client: AgyClient(cacheURL: ToolLocations(home: home).clientFile)),
                 refresher: SelfSpawner(),
                 guarder: guarder,
-                provider: .antigravity
+                provider: .antigravity,
+                relauncher: SystemSessionRelauncher(home: home)
             )
         case .colab:
             let colabClient = ToolLocations(home: home, provider: .colab).clientFile
@@ -108,7 +110,8 @@ struct CommandServices {
                 provider: .colab,
                 colab: overrides,
                 environment: environment,
-                clock: clock
+                clock: clock,
+                relauncher: relauncher
             )
         }
     }
@@ -143,6 +146,7 @@ struct CommandServices {
             signer: provider == .colab ? colab?.signer : nil,
             environment: environment,
             clock: clock,
+            relauncher: relauncher,
             text: text,
             stdout: stdout,
             stderr: stderr
@@ -183,6 +187,7 @@ public enum AgyAccountCLI {
         colab: ProviderServices? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         clock: @escaping () -> Date = Date.init,
+        relauncher: any SessionRelaunching = NoopSessionRelauncher(),
         stdout: @escaping (String) -> Void,
         stderr: @escaping (String) -> Void
     ) -> Int32 {
@@ -201,7 +206,8 @@ public enum AgyAccountCLI {
                 guarder: guarder,
                 colab: colab,
                 environment: environment,
-                clock: clock
+                clock: clock,
+                relauncher: relauncher
             ),
             stdout: stdout,
             stderr: stderr
@@ -223,7 +229,7 @@ public enum AgyAccountCLI {
         let commands = scoped.commands(text: text, stdout: stdout, stderr: stderr)
         do {
             let command = try parse(route.arguments)
-            if isTelemetryCommand(command) {
+            if skipsAccountSetup(command) {
                 try commands.run(command)
                 return (0, nil, [])
             }
@@ -247,9 +253,10 @@ public enum AgyAccountCLI {
     }
 }
 
-private func isTelemetryCommand(_ command: AccountCommandKind) -> Bool {
+// 这几条不读钥匙串，也不做首次初始化。
+private func skipsAccountSetup(_ command: AccountCommandKind) -> Bool {
     switch command {
-    case .stats, .session, .statusBarStatus, .statusBarSet:
+    case .stats, .session, .statusBarStatus, .statusBarSet, .relaunchStatus, .relaunchSet:
         return true
     default:
         return false
@@ -285,21 +292,7 @@ func parse(_ arguments: [String]) throws -> AccountCommandKind {
     case "save":
         return try parseSave(arguments)
     case "switch":
-        switch arguments.count {
-        case 1:
-            return .choose
-        case 2 where arguments[1] == reservedName:
-            return .add(handoff: false)
-        case 3 where arguments[1] == reservedName && arguments[2] == "--handoff":
-            return .add(handoff: true)
-        case 2:
-            return .change(arguments[1])
-        // 面板点一行用这种写法。以前留下的、名字正好是 add 的记录也能切过去，不会被当成新增账号。
-        case 3 where arguments[1] == "--":
-            return .change(arguments[2])
-        default:
-            throw UsageFailure(.commandNoExtra, "switch")
-        }
+        return try parseSwitch(arguments)
     case "refresh":
         switch Array(arguments.dropFirst()) {
         case ["quota"]:
@@ -336,6 +329,8 @@ func parse(_ arguments: [String]) throws -> AccountCommandKind {
         return try parseSession(arguments)
     case "statusbar":
         return try parseStatusBar(arguments)
+    case "relaunch":
+        return try parseRelaunch(arguments)
     case "language", "lg":
         return try parseLanguage(arguments)
     default:
@@ -375,6 +370,70 @@ private func nameAndFlags(_ arguments: [String]) throws -> (name: String?, force
         }
     }
     return (name, force, expecting)
+}
+
+// switch -- <名字> 是面板点一行用的写法：以前留下的、名字正好是 add 的记录也能切过去，不会被当成新增账号。
+// --relaunch、--restart 和 --expect 也只给面板用，不写进 help：--relaunch ask 在有会话可以一起切换时什么都不改，
+// 以 relaunchNeedsChoice 退出；--relaunch chosen 带着用户选了切换的会话（每个一个 --restart <令牌>）。
+private func parseSwitch(_ arguments: [String]) throws -> AccountCommandKind {
+    let rest = Array(arguments.dropFirst())
+    switch rest {
+    case []:
+        return .choose
+    case [reservedName]:
+        return .add(handoff: false)
+    case [reservedName, "--handoff"]:
+        return .add(handoff: true)
+    default:
+        break
+    }
+    var flags: ArraySlice<String>
+    let name: String
+    if rest.first == "--", rest.count >= 2 {
+        name = rest[1]
+        flags = rest.dropFirst(2)
+    } else {
+        // 不带 -- 时 add 是新增账号，后面不能再接别的参数。
+        guard rest[0] != reservedName else {
+            throw UsageFailure(.commandNoExtra, "switch")
+        }
+        name = rest[0]
+        flags = rest.dropFirst()
+    }
+    var mode: String?
+    var tokens: [String] = []
+    var expecting: String?
+    while let flag = flags.popFirst() {
+        switch flag {
+        case "--expect" where expecting == nil:
+            guard let email = flags.popFirst(), !email.isEmpty else {
+                throw UsageFailure(.commandNoExtra, "switch")
+            }
+            expecting = email
+        case "--relaunch" where mode == nil:
+            guard let value = flags.popFirst(), ["ask", "chosen"].contains(value) else {
+                throw UsageFailure(.commandNoExtra, "switch")
+            }
+            mode = value
+        case "--restart":
+            guard let token = flags.popFirst(), RelaunchToken(token) != nil else {
+                throw UsageFailure(.commandNoExtra, "switch")
+            }
+            tokens.append(token)
+        default:
+            throw UsageFailure(.commandNoExtra, "switch")
+        }
+    }
+    switch mode {
+    case nil where tokens.isEmpty:
+        return .change(name, .decideHere, expecting: expecting)
+    case "ask" where tokens.isEmpty:
+        return .change(name, .ask, expecting: expecting)
+    case "chosen":
+        return .change(name, .chosen(tokens), expecting: expecting)
+    default:
+        throw UsageFailure(.commandNoExtra, "switch")
+    }
 }
 
 private func parseSave(_ arguments: [String]) throws -> AccountCommandKind {
@@ -524,6 +583,19 @@ private func parseStatusBar(_ arguments: [String]) throws -> AccountCommandKind 
         return .statusBarSet(false)
     default:
         throw UsageFailure(.statusBarUsage)
+    }
+}
+
+private func parseRelaunch(_ arguments: [String]) throws -> AccountCommandKind {
+    switch Array(arguments.dropFirst()) {
+    case []:
+        return .relaunchStatus
+    case ["on"]:
+        return .relaunchSet(true)
+    case ["off"]:
+        return .relaunchSet(false)
+    default:
+        throw UsageFailure(.relaunchUsage)
     }
 }
 

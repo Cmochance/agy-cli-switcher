@@ -105,7 +105,7 @@ export PATH="$HOME/.local/bin:$PATH"
 - “刷新额度”和 `agy-cs refresh quota` 一样。打开面板时额度记录超过 1 分钟没更新，会自动在后台查一次，按钮上的箭头转圈表示正在查
 - “新增账号…”：Antigravity 打开终端执行 `agy-cs switch add`。Colab 在浏览器里登录，允许后自动完成；浏览器改成显示授权码时，在面板里粘贴。登录完再点开面板就能看到新账号
 - Antigravity 模式下顶栏提供 **账号 / 会话 / 统计** 三个页签：`会话` 展示当前或选定本地会话的上下文窗口拆解、压缩状态、生成速度、`5` 分钟缓存观察倒计时与子智能体汇总；`统计` 展示本轮周限额周期或其他时间范围内的请求/Token/API 参考费用折线、53 周热力图和模型健康时间线（关闭面板后自动回到 `账号` 页）
-- 每行右边的 `…` 里可以改名、删除。齿轮里可以保存当前登录、切换 Antigravity 禁止旧会话回写登录开关、切换菜单栏显示上下文与速度（在图标旁实时显示占用率与 `tok/s`）、换语言、退出
+- 每行右边的 `…` 里可以改名、删除。齿轮里可以保存当前登录、切换 Antigravity 禁止旧会话回写登录开关、切换菜单栏显示上下文与速度（在图标旁实时显示占用率与 `tok/s`）、切换“切换账号时一并切换 Ghostty 里的 agy 会话”、换语言、退出
 - 右键点菜单栏图标也可以退出
 - 打开面板读记下来的结果和钥匙串里当前登录的邮箱。记录超过 1 分钟没更新时，另起后台进程查一次（和 `agy-cs refresh quota` 一样），1 分钟内不重复查；面板关着时不联网
 
@@ -132,8 +132,21 @@ export PATH="$HOME/.local/bin:$PATH"
 | `stats` | 查看本机 Antigravity（合并桌面端与 CLI）用量概览、热力图和模型健康时间线 |
 | `session` | 查看当前或指定 Antigravity 会话的上下文窗口拆解、缓存命中和生成速度 |
 | `statusbar [on\|off]` | 开启或关闭菜单栏实时显示上下文与速度 |
+| `relaunch [on\|off]` | 开启或关闭切换账号时一并切换 Ghostty 里的 agy 会话，见下一节 |
 | `language` | 显示或切换界面语言。`lg` 相同 |
 | `help` | 显示全部指令 |
+
+## 切换账号时一并切换 agy 会话
+
+默认关闭。`agy-cs relaunch on`（或面板齿轮里的开关）开启后，切换到另一个邮箱时，会列出还开着的 `agy` 会话，逐个让你选“切换”或“不切换”，默认不切换：
+
+- 面板：每个会话一行，后面是“不重启 | 重启”，底部一个“确认”。全部保持默认就只切换账号。确认之前关掉面板，什么都不改
+- 终端：`switch <名字>`、`next`、不带名字的 `switch`、`switch add` 逐个问 `[y/N]`，直接回车就是不切换。没有终端时全部不切换
+- 选了“切换”的会话会被结束（只发一次 `SIGTERM`），然后在原来的 Ghostty 面板里用新账号重新打开：有对话的执行 `agy --conversation=<id>` 接着原对话，还没发过消息的按原来的参数重新打开
+- 正在执行任务的会话会标出来，重启会中断它。选完之后才开始执行任务的会话不会被中断
+- 只支持 Ghostty 1.4.0 及以上。其他终端、tmux 里的会话，以及拿不准的会话会跳过，并说明原因，例如“「xxx」会话已跳过：不在 Ghostty 里”
+- 面板第一次控制 Ghostty 时，系统会问要不要允许 Agy Switcher 控制 Ghostty。在 Ghostty 里执行命令行时不会问
+- 输入框里还没发出去的文字不会保留
 
 ## 套餐和额度
 
@@ -156,7 +169,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 | 位置 | 内容 |
 |---|---|
-| `~/.agy-cs/` | Antigravity 的名字、邮箱、顺序、语言、provider 选择、`block-writeback`/`guard.json`、`status-telemetry`、`account-timeline.json`、脱敏遥测缓存与 90 天历史归档，以及套餐和额度记录。不含登录密钥。“新增账号…”用的 `add-account.command` 也在这里 |
+| `~/.agy-cs/` | Antigravity 的名字、邮箱、顺序、语言、provider 选择、`block-writeback`/`guard.json`、`status-telemetry`、`relaunch-sessions`、`account-timeline.json`、脱敏遥测缓存与 90 天历史归档，以及套餐和额度记录。不含登录密钥。“新增账号…”用的 `add-account.command` 也在这里 |
 | `~/.agy-cs/colab/` | Colab 的非密钥账号记录、排序、CU 额度缓存和锁 |
 | `~/.gemini/antigravity-cli/accounts/` | `agy` 自己的登录副本 |
 | `~/.gemini/antigravity-cli/cache/quota_snapshot.json` | `agy` 自己记下的当前登录的额度。只读，用来显示当前账号的额度，不改也不删 |

@@ -22,6 +22,7 @@ struct ToolLocations {
     var guardStateFile: URL
     var guardLockFile: URL
     var statusTelemetryFile: URL
+    var relaunchSessionsFile: URL
     var accountTimelineFile: URL
     var pricingFile: URL
     var telemetryCacheFile: URL
@@ -39,6 +40,7 @@ struct ToolLocations {
         guardStateFile = global.appendingPathComponent("guard.json")
         guardLockFile = global.appendingPathComponent("guard.lock")
         statusTelemetryFile = global.appendingPathComponent("status-telemetry")
+        relaunchSessionsFile = global.appendingPathComponent("relaunch-sessions")
         accountTimelineFile = global.appendingPathComponent("account-timeline.json")
         pricingFile = global.appendingPathComponent("pricing.json")
         telemetryCacheFile = global.appendingPathComponent("telemetry-db-cache.json")
@@ -317,6 +319,28 @@ struct ToolProfile {
                 try manager.removeItem(at: locations.statusTelemetryFile)
             } catch {
                 throw AccountFailure(.writeFailed, locations.statusTelemetryFile.path)
+            }
+        }
+    }
+
+    func relaunchSessionsEnabled() -> Bool {
+        guard let text = try? readText(locations.relaunchSessionsFile) else {
+            return false
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    }
+
+    func setRelaunchSessions(_ enabled: Bool) throws {
+        try ensureGlobalRoot()
+        if enabled {
+            try AtomicFile.write(locations.relaunchSessionsFile, "1\n")
+            return
+        }
+        if manager.fileExists(atPath: locations.relaunchSessionsFile.path) {
+            do {
+                try manager.removeItem(at: locations.relaunchSessionsFile)
+            } catch {
+                throw AccountFailure(.writeFailed, locations.relaunchSessionsFile.path)
             }
         }
     }

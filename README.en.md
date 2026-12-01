@@ -105,7 +105,7 @@ Click the icon in the menu bar to open the panel.
 - "Refresh quota" is the same as `agy-cs refresh quota`. When the panel opens and the quota records are more than a minute old, it looks them up in the background by itself; a spinning arrow on the button means a lookup is running
 - "Add account…": Antigravity opens a terminal that runs `agy-cs switch add`. Colab signs in through the browser and finishes after you allow access; if the browser shows a code instead, paste it in the panel. Open the panel again afterwards to see the new account
 - In Antigravity mode, the top bar switches between **Accounts / Session / Stats**: **Session** shows the live context window breakdown, compaction badge, generation speed, 5-minute cache observation countdown, and subagent rollups; **Stats** shows request/token/API-reference cost sparklines, the 53-week heatmap, and the model health timeline across weekly quota or preset time ranges (closing the panel resets to **Accounts**)
-- The `…` at the end of a row renames or deletes it. The gear saves the current login, toggles blocking old Antigravity session write-backs, toggles showing live context & speed in the menu bar, changes the language, and quits
+- The `…` at the end of a row renames or deletes it. The gear saves the current login, toggles blocking old Antigravity session write-backs, toggles showing live context & speed in the menu bar, toggles switching agy sessions in Ghostty along with the account, changes the language, and quits
 - Right-clicking the menu bar icon also lets you quit
 - Opening the panel reads the recorded results and the email of the current login in the keychain. When the records are more than a minute old, it starts a separate background lookup (the same as `agy-cs refresh quota`), at most once a minute. The closed panel makes no request
 
@@ -132,8 +132,21 @@ Click the icon in the menu bar to open the panel.
 | `stats` | Show local Antigravity usage overview, heatmap, and model health timeline (merges Desktop and CLI) |
 | `session` | Show context window breakdown, cache observation, and token generation speed for an Antigravity session |
 | `statusbar [on\|off]` | Enable or disable live context and speed display in the menu bar |
+| `relaunch [on\|off]` | Enable or disable switching agy sessions in Ghostty along with the account; see the next section |
 | `language` | Show or change the interface language. `lg` is the same |
 | `help` | Show every command |
+
+## Switching agy sessions along with the account
+
+Off by default. After `agy-cs relaunch on` (or the toggle in the panel's gear menu), switching to another email lists the `agy` sessions that are still open and asks, for each one, whether to switch it. The default is to keep it:
+
+- Panel: one row per session with "Don't restart | Restart", and a single "Confirm" at the bottom. Leaving everything at the default only switches the account. Closing the panel before confirming changes nothing
+- Terminal: `switch <name>`, `next`, `switch` without a name, and `switch add` ask `[y/N]` per session; pressing Enter keeps it. Without a terminal every session is kept
+- A session you choose to switch is ended (a single `SIGTERM`) and reopened in the same Ghostty pane with the new account: one with a conversation runs `agy --conversation=<id>` and continues it; one that has not sent a message yet reopens with its original arguments
+- Sessions running a task are marked, because restarting interrupts them. A session that starts a task after you chose is not interrupted
+- Only Ghostty 1.4.0 or later is supported. Sessions in other terminals or in tmux, and sessions that cannot be identified safely, are skipped with a reason, such as "\"xxx\" was skipped: not running in Ghostty"
+- The first time the panel controls Ghostty, macOS asks whether Agy Switcher may control Ghostty. Running the command line inside Ghostty does not ask
+- Text typed into a session's input box but not sent is not kept
 
 ## Plan and quota
 
@@ -156,7 +169,7 @@ Click the icon in the menu bar to open the panel.
 
 | Location | Contents |
 |---|---|
-| `~/.agy-cs/` | Antigravity names, emails, the active record, the order, the language, `provider`, `block-writeback`/`guard.json`, `status-telemetry`, `account-timeline.json`, sanitized telemetry cache/90-day archive, and the plan and quota records. No login secrets. `add-account.command`, used by "Add account…", lives here too |
+| `~/.agy-cs/` | Antigravity names, emails, the active record, the order, the language, `provider`, `block-writeback`/`guard.json`, `status-telemetry`, `relaunch-sessions`, `account-timeline.json`, sanitized telemetry cache/90-day archive, and the plan and quota records. No login secrets. `add-account.command`, used by "Add account…", lives here too |
 | `~/.agy-cs/colab/` | Colab non-secret account records, order, CU usage cache, and locks |
 | `~/.gemini/antigravity-cli/accounts/` | `agy`'s own login copies |
 | `~/.gemini/antigravity-cli/cache/quota_snapshot.json` | The quota `agy` itself records for the current login. Only read, to show the current account's quota; never changed or deleted |

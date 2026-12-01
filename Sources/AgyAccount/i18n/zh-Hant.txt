@@ -26,6 +26,7 @@
   stats [選項]                 查看本機 Antigravity 用量概覽、熱力圖與模型健康時間線
   session [<工作階段ID>] [選項] 查看工作階段上下文視窗拆解與即時速度統計
   statusbar [on|off]           開啟或關閉選單列即時顯示上下文與速度
+  relaunch [on|off]            開啟或關閉切換帳號時一併切換 Ghostty 裡的 agy 工作階段（逐一詢問，預設不切換）
   language, lg                 顯示目前語言
   language <代碼>, lg <代碼>   切換語言
   help                         顯示已有的全部指令和對應功能
@@ -772,3 +773,138 @@ Token
 
 [panelRequestErrors]
 請求 / 錯誤
+
+[relaunchUsage]
+用法: agy-cs relaunch [on|off]
+
+[relaunchAntigravityOnly]
+切換帳號時一併切換 agy 工作階段只支援 Antigravity，不支援 Colab。
+
+[relaunchStatusOn]
+切換帳號時一併切換 Ghostty 裡的 agy 工作階段: 已開啟
+
+[relaunchStatusOff]
+切換帳號時一併切換 Ghostty 裡的 agy 工作階段: 已關閉
+
+[relaunchEnabled]
+已開啟切換帳號時一併切換 Ghostty 裡的 agy 工作階段。切換時會逐一詢問，預設不切換。
+
+[relaunchDisabled]
+已關閉切換帳號時一併切換 Ghostty 裡的 agy 工作階段。
+
+[relaunchHint]
+切換: agy-cs relaunch on，或 agy-cs relaunch off。只支援 Ghostty 1.4.0 以上，其他終端機裡的工作階段會略過。
+
+[relaunchPermissionGranted]
+已取得控制 Ghostty 的權限。
+
+[relaunchPermissionDenied]
+沒有取得控制 Ghostty 的權限。到「系統設定 → 隱私權與安全性 → 自動化」裡允許之後，才能切換 Ghostty 裡的工作階段。
+
+[relaunchNeedsChoice]
+切換到 %1（%2）之前，要先選擇哪些 agy 工作階段一起切換。
+
+[relaunchAskHeader]
+以下 agy 工作階段還在用舊帳號，可以一起切換到 %1：
+
+[relaunchAskItem]
+  %1. 「%2」  %3  %4
+
+[relaunchAskQuestion]
+%1. 「%2」切換到新帳號？[y/N]
+
+[relaunchStateRunning]
+執行中
+
+[relaunchStateIdle]
+閒置
+
+[relaunchStateBlank]
+空白
+
+[relaunchRunningWarning]
+重新啟動會中斷正在執行的任務
+
+[relaunchResumed]
+「%1」工作階段已在 Ghostty 裡切換到新帳號，繼續對話 %2
+
+[relaunchReopened]
+「%1」工作階段已在 Ghostty 裡用新帳號重新開啟
+
+[relaunchKept]
+「%1」工作階段未切換，仍在用舊帳號
+
+[relaunchBecameBusy]
+「%1」工作階段剛開始執行任務，未切換
+
+[relaunchSkipped]
+「%1」工作階段已略過：%2
+
+[relaunchStuck]
+「%1」工作階段沒有在 5 秒內結束，已略過。它結束後可手動執行：%2
+
+[relaunchShellNotReady]
+「%1」工作階段沒有回到 shell 提示字元，可手動執行：%2
+
+[relaunchTypingFailed]
+「%1」工作階段沒能在 Ghostty 裡輸入指令（%2），可手動執行：%3
+
+[relaunchSwitchFailed]
+切換沒有成功，已結束的工作階段用原來的登入重新開啟。
+
+[relaunchWritebackReverted]
+舊工作階段結束時把登入寫回了 %1，已改回 %2。
+
+[relaunchSkipNotInteractive]
+不是互動式工作階段
+
+[relaunchSkipLaunchedHere]
+切換是從這個工作階段裡發起的
+
+[relaunchSkipBackground]
+工作階段在背景或已暫停
+
+[relaunchSkipNoConversation]
+沒辨識到對話 ID
+
+[relaunchSkipNotInShell]
+不在互動式 shell 裡
+
+[relaunchSkipNotInGhostty]
+不在 Ghostty 裡
+
+[relaunchSkipGhosttyTooOld]
+需要 Ghostty 1.4.0 以上
+
+[relaunchSkipGhosttyScriptingOff]
+Ghostty 關閉了 AppleScript（macos-applescript）
+
+[relaunchSkipGhosttyNotPermitted]
+沒有取得控制 Ghostty 的權限
+
+[relaunchSkipGhosttyPaneMissing]
+沒找到對應的 Ghostty 面板
+
+[relaunchSkipUnsafeArguments]
+啟動參數無法安全還原
+
+[panelRelaunchToggle]
+切換帳號時一併切換 Ghostty 裡的 agy 工作階段
+
+[panelRelaunchTitle]
+切換到 %1：選擇需要重新啟動的工作階段
+
+[panelRelaunchKeep]
+不重新啟動
+
+[panelRelaunchSwitch]
+重新啟動
+
+[switchTargetChanged]
+%1 現在儲存的是 %2，和剛才看到的不一樣，所以沒有切換。
+
+[relaunchAccountChanged]
+詢問期間帳號又被切換了，這些工作階段都沒有動。
+
+[relaunchRevertFailed]
+舊工作階段結束時把登入寫回了 %1，沒能改回 %2。請再切換一次。

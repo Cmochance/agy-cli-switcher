@@ -1453,6 +1453,22 @@ final class BoardTests: XCTestCase {
         await settle(model)
         try picture(PanelView(model: model), to: output.appendingPathComponent("6-replace.png"))
         model.cancel()
+        // 切换之前选哪些 agy 会话一起切换。只画提示，不确认，后面几张图的当前账号不变。
+        XCTAssertEqual(fixture.run(["relaunch", "on"]).code, 0)
+        let running = relaunchCandidate(403, .running, label: "重构登录模块并补测试")
+        fixture.relauncher.survey = RelaunchSurvey(candidates: [
+            relaunchCandidate(203, .idle, label: "多阶段实现方案评估与设计"),
+            running,
+            relaunchCandidate(303, .blank, label: "agy-cli-switcher"),
+        ])
+        let relaunchModel = PanelModel(board: fixture.board, executable: "/somewhere/agy-cs", open: { _ in true })
+        relaunchModel.switchTo(relaunchModel.state.rows[1])
+        await settle(relaunchModel)
+        try picture(PanelView(model: relaunchModel), to: output.appendingPathComponent("19-relaunch.png"))
+        relaunchModel.setRelaunchChoice(running.token, switching: true)
+        try picture(PanelView(model: relaunchModel), to: output.appendingPathComponent("20-relaunch-chosen.png"))
+        relaunchModel.panelClosed()
+        XCTAssertEqual(fixture.run(["relaunch", "off"]).code, 0)
         model.setLanguage("en")
         await settle(model)
         try picture(PanelView(model: model), to: output.appendingPathComponent("7-english.png"))

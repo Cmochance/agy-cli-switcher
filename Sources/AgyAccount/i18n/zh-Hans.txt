@@ -26,6 +26,7 @@
   stats [选项]                 查看本地 Antigravity 用量概览、热力图与模型健康时间线
   session [<会话ID>] [选项]    查看会话上下文窗口拆解与实时速度统计
   statusbar [on|off]           开启或关闭菜单栏实时显示上下文与速度
+  relaunch [on|off]            开启或关闭切换账号时一并切换 Ghostty 里的 agy 会话（逐个询问，默认不切换）
   language, lg                 显示当前语言
   language <代码>, lg <代码>   切换语言
   help                         显示已有的全部指令和对应功能
@@ -772,3 +773,138 @@ Token
 
 [panelRequestErrors]
 请求 / 错误
+
+[relaunchUsage]
+用法: agy-cs relaunch [on|off]
+
+[relaunchAntigravityOnly]
+切换账号时一并切换 agy 会话只支持 Antigravity，不支持 Colab。
+
+[relaunchStatusOn]
+切换账号时一并切换 Ghostty 里的 agy 会话: 已开启
+
+[relaunchStatusOff]
+切换账号时一并切换 Ghostty 里的 agy 会话: 已关闭
+
+[relaunchEnabled]
+已开启切换账号时一并切换 Ghostty 里的 agy 会话。切换时会逐个询问，默认不切换。
+
+[relaunchDisabled]
+已关闭切换账号时一并切换 Ghostty 里的 agy 会话。
+
+[relaunchHint]
+切换: agy-cs relaunch on，或 agy-cs relaunch off。只支持 Ghostty 1.4.0 及以上，其他终端里的会话会跳过。
+
+[relaunchPermissionGranted]
+已获得控制 Ghostty 的权限。
+
+[relaunchPermissionDenied]
+没有获得控制 Ghostty 的权限。到“系统设置 → 隐私与安全性 → 自动化”里允许之后，才能切换 Ghostty 里的会话。
+
+[relaunchNeedsChoice]
+切换到 %1（%2）之前，要先选择哪些 agy 会话一起切换。
+
+[relaunchAskHeader]
+以下 agy 会话还在用旧账号，可以一起切换到 %1：
+
+[relaunchAskItem]
+  %1. 「%2」  %3  %4
+
+[relaunchAskQuestion]
+%1. 「%2」切换到新账号？[y/N]
+
+[relaunchStateRunning]
+运行中
+
+[relaunchStateIdle]
+空闲
+
+[relaunchStateBlank]
+空白
+
+[relaunchRunningWarning]
+重启会中断正在执行的任务
+
+[relaunchResumed]
+「%1」会话已在 Ghostty 里切换到新账号，继续对话 %2
+
+[relaunchReopened]
+「%1」会话已在 Ghostty 里用新账号重新打开
+
+[relaunchKept]
+「%1」会话未切换，仍在用旧账号
+
+[relaunchBecameBusy]
+「%1」会话刚开始执行任务，未切换
+
+[relaunchSkipped]
+「%1」会话已跳过：%2
+
+[relaunchStuck]
+「%1」会话没有在 5 秒内退出，已跳过。它退出后可手动执行：%2
+
+[relaunchShellNotReady]
+「%1」会话没有回到 shell 提示符，可手动执行：%2
+
+[relaunchTypingFailed]
+「%1」会话没能在 Ghostty 里输入命令（%2），可手动执行：%3
+
+[relaunchSwitchFailed]
+切换没有成功，已结束的会话用原来的登录重新打开。
+
+[relaunchWritebackReverted]
+旧会话退出时把登录写回了 %1，已改回 %2。
+
+[relaunchSkipNotInteractive]
+不是交互式会话
+
+[relaunchSkipLaunchedHere]
+切换是从这个会话里发起的
+
+[relaunchSkipBackground]
+会话在后台或已挂起
+
+[relaunchSkipNoConversation]
+没识别到对话 ID
+
+[relaunchSkipNotInShell]
+不在交互式 shell 里
+
+[relaunchSkipNotInGhostty]
+不在 Ghostty 里
+
+[relaunchSkipGhosttyTooOld]
+需要 Ghostty 1.4.0 及以上
+
+[relaunchSkipGhosttyScriptingOff]
+Ghostty 关闭了 AppleScript（macos-applescript）
+
+[relaunchSkipGhosttyNotPermitted]
+没有获得控制 Ghostty 的权限
+
+[relaunchSkipGhosttyPaneMissing]
+没找到对应的 Ghostty 面板
+
+[relaunchSkipUnsafeArguments]
+启动参数无法安全还原
+
+[panelRelaunchToggle]
+切换账号时一并切换 Ghostty 里的 agy 会话
+
+[panelRelaunchTitle]
+切换到 %1：选择需要重启的会话
+
+[panelRelaunchKeep]
+不重启
+
+[panelRelaunchSwitch]
+重启
+
+[switchTargetChanged]
+%1 现在保存的是 %2，和刚才看到的不一样，所以没有切换。
+
+[relaunchAccountChanged]
+提问期间账号又被切换了，这些会话都没有动。
+
+[relaunchRevertFailed]
+旧会话退出时把登录写回了 %1，没能改回 %2。请再切换一次。

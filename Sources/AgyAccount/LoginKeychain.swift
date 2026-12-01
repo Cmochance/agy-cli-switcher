@@ -204,7 +204,7 @@ func securityFailure(exitStatus: Int32) -> AccountFailure {
     }
 }
 
-struct TrackedProcess: Equatable, Codable, Sendable {
+struct TrackedProcess: Hashable, Codable, Sendable {
     var pid: Int32
     var startSec: UInt64
     var startUsec: UInt64
