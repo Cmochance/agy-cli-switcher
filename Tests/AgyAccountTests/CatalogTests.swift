@@ -214,9 +214,11 @@ final class CatalogTests: XCTestCase {
     }
 
     func testNoOAuthClientSecretIsWrittenInTheRepository() throws {
-        var files = ["AGENTS.md", "README.md", "README.en.md", "SECURITY_MODEL.md"]
-            .map { repoRoot.appendingPathComponent($0) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        var files = ["README.md", "README.en.md", "SECURITY_MODEL.md"].map { repoRoot.appendingPathComponent($0) }
+        let localAgents = repoRoot.appendingPathComponent("AGENTS.md")
+        if FileManager.default.fileExists(atPath: localAgents.path) {
+            files.append(localAgents)
+        }
         for folder in ["Sources", "Tests"] {
             let walker = FileManager.default.enumerator(at: repoRoot.appendingPathComponent(folder), includingPropertiesForKeys: nil)
             while let url = walker?.nextObject() as? URL {
